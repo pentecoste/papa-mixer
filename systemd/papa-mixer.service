@@ -1,0 +1,15 @@
+[Unit]
+Description=Papa Mixer engine (keeps the audio plugins running and wired)
+After=pipewire.service wireplumber.service
+BindsTo=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/papa-mixerd
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+# Like the session manager: (re)started whenever pipewire is.
+WantedBy=pipewire.service

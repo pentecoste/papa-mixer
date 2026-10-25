@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Papa Mixer
+GenericName=Audio plugins
+Comment=Audio effects you can wire to anything: microphones, apps, outputs
+Exec=@BIN@/papa-mixer
+Icon=papa-mixer
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=pipewire;audio;effects;filter;equalizer;reverb;voice;
+StartupWMClass=papa-mixer

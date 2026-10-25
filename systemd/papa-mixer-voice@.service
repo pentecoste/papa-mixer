@@ -1,0 +1,14 @@
+[Unit]
+Description=Papa Mixer voice conversion for plugin %i
+After=pipewire.service
+BindsTo=pipewire.service
+
+# Started by papa-mixer.service when a plugin's chain has voice conversion.
+# It runs RVC with the Python of the RVC WebUI installation, between two
+# pipes that the plugin's effects read and write without ever waiting for it.
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/papa-mixer-voice %i
+Restart=on-failure
+RestartSec=3
+Slice=session.slice

@@ -1,0 +1,1166 @@
+<title>Papa Mixer</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: finestra d'app GTK centrata; una scheda per plugin in colonna, pannello effetti che scorre da destra, scelta sorgenti/uscite in un dialogo */
+:root {
+  --bg: #e4e7ec;
+  --win: #f6f7f9;
+  --hb: #eceef2;
+  --card: #ffffff;
+  --chip: #f0f2f5;
+  --line: #d3d8e0;
+  --line-strong: #b4bcc8;
+  --fg: #1a1e26;
+  --muted: #5b6474;
+  --faint: #8d95a3;
+  --accent: #b45309;
+  --accent-soft: #fcebd8;
+  --on-accent: #ffffff;
+  --danger: #b42318;
+  --meter-lo: #3f9a62;
+  --meter-hi: #d08a1a;
+  --meter-clip: #c2410c;
+  --scrim: rgba(20, 24, 32, .35);
+  --shadow: 0 1px 2px rgba(20, 24, 32, .06), 0 10px 28px rgba(20, 24, 32, .10);
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1014; --win: #171a20; --hb: #1c2027; --card: #20242c; --chip: #282d36;
+    --line: #2f3540; --line-strong: #4a5260; --fg: #e7eaef; --muted: #a0a8b6; --faint: #6f7886;
+    --accent: #f0a04b; --accent-soft: #3a2915; --on-accent: #1a1206; --danger: #f07a6c;
+    --meter-lo: #4fbf7e; --meter-hi: #e7a93a; --meter-clip: #f0743e;
+    --scrim: rgba(0, 0, 0, .55); --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .4);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1014; --win: #171a20; --hb: #1c2027; --card: #20242c; --chip: #282d36;
+  --line: #2f3540; --line-strong: #4a5260; --fg: #e7eaef; --muted: #a0a8b6; --faint: #6f7886;
+  --accent: #f0a04b; --accent-soft: #3a2915; --on-accent: #1a1206; --danger: #f07a6c;
+  --meter-lo: #4fbf7e; --meter-hi: #e7a93a; --meter-clip: #f0743e;
+  --scrim: rgba(0, 0, 0, .55); --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .4);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 24px;
+}
+button, input, select { font: inherit; color: inherit; }
+code { font-family: var(--font-mono); font-size: 12px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.app {
+  position: relative;
+  max-width: 940px;
+  margin: 0 auto;
+  background: var(--win);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.hb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 18px;
+  background: var(--hb);
+  border-bottom: 1px solid var(--line);
+}
+.hb h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 19px;
+  letter-spacing: -.01em;
+}
+.badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: var(--muted);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.hb .spacer { flex: 1; }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { border-color: var(--line-strong); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.05); }
+.btn.danger { color: var(--danger); }
+.btn.danger-solid { background: var(--danger); border-color: var(--danger); color: var(--card); font-weight: 600; }
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  background: none;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--muted);
+}
+.icon-btn:hover { background: var(--chip); color: var(--fg); }
+.icon-btn:disabled { opacity: .35; cursor: default; background: none; }
+.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+.subbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.summary { color: var(--fg); font-weight: 500; }
+.proto { color: var(--muted); margin: 0; }
+
+.list { display: grid; gap: 12px; padding: 16px; }
+.empty { padding: 40px 16px; text-align: center; color: var(--muted); }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px 12px;
+  display: grid;
+  gap: 10px;
+  transition: border-color .3s;
+}
+.card.is-new { border-color: var(--accent); }
+.card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.led {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  flex: none;
+}
+.is-bypass .led { background: var(--faint); box-shadow: 0 0 0 3px var(--chip); }
+.name {
+  background: none; border: none; padding: 0; cursor: pointer;
+  font-family: var(--font-display); font-weight: 700; font-size: 17px; letter-spacing: -.01em;
+}
+.name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.is-bypass .name { color: var(--muted); }
+.chain-sum {
+  flex: 1; min-width: 0;
+  text-align: left; background: none; border: none; padding: 2px 0; cursor: pointer;
+  color: var(--muted); font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chain-sum:hover { color: var(--fg); }
+
+.switch {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: none; border: none; cursor: pointer; padding: 2px 0;
+  font-size: 13px; color: var(--muted);
+}
+.switch .track {
+  position: relative; width: 34px; height: 20px; border-radius: 999px;
+  background: var(--line-strong); transition: background .15s;
+}
+.switch .track::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--card); transition: transform .15s;
+}
+.switch[aria-checked="true"] .track { background: var(--accent); }
+.switch[aria-checked="true"] .track::after { transform: translateX(14px); }
+.switch .sw-label { min-width: 46px; text-align: left; }
+
+.row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; align-items: start; }
+.row-label {
+  padding-top: 5px;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 600;
+}
+.chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 3px 4px 3px 9px;
+  background: var(--chip);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 13px;
+}
+.chip .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip .ic { color: var(--muted); }
+.chip.wait { background: none; border-style: dashed; color: var(--muted); }
+.chip .note { color: var(--faint); font-size: 12px; }
+.chip .x {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  border: none; background: none; cursor: pointer; color: var(--faint); padding: 0;
+}
+.chip .x:hover { background: var(--line); color: var(--fg); }
+.chip .x .ic { width: 12px; height: 12px; color: inherit; }
+.add {
+  display: inline-grid; place-items: center;
+  min-width: 30px; height: 28px; padding: 0 8px;
+  border: 1px dashed var(--line-strong); border-radius: 999px;
+  background: none; cursor: pointer; color: var(--accent); font-weight: 600; font-size: 15px;
+}
+.add:hover { border-color: var(--accent); background: var(--accent-soft); }
+.chips .none { color: var(--faint); font-size: 13px; padding: 4px 2px; }
+
+.faders {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
+  padding-top: 8px; border-top: 1px solid var(--line);
+}
+.fader { flex: 1 1 230px; display: grid; grid-template-columns: 64px minmax(0, 1fr) 112px; gap: 10px; align-items: center; }
+.f-label { font-size: 12px; color: var(--muted); }
+.f-val { font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; }
+input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
+.meter-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; cursor: pointer;
+  font-size: 12px; color: var(--muted);
+}
+.meter-btn:hover { border-color: var(--line-strong); color: var(--fg); }
+.bars { display: grid; gap: 3px; width: 96px; }
+.bar { position: relative; height: 5px; border-radius: 3px; background: var(--chip); overflow: hidden; }
+.bar i {
+  position: absolute; inset: 0;
+  background: linear-gradient(90deg, var(--meter-lo) 0 68%, var(--meter-hi) 68% 88%, var(--meter-clip) 88% 100%);
+  clip-path: inset(0 100% 0 0);
+}
+
+/* pannello effetti */
+.scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 20; }
+.sheet {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 21;
+  width: min(460px, 100%);
+  background: var(--win);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  overflow-y: auto;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) calc(18px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) 18px;
+  display: grid; align-content: start; gap: 18px;
+}
+.sheet-head { display: flex; gap: 8px; align-items: center; }
+.name-input {
+  flex: 1; min-width: 0;
+  font-family: var(--font-display); font-weight: 700; font-size: 21px; letter-spacing: -.01em;
+  background: none; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; margin-left: -6px;
+}
+.name-input:hover, .name-input:focus { border-color: var(--line); background: var(--card); }
+.tech-line { margin: -12px 0 0; color: var(--faint); font-size: 12px; }
+.sec { display: grid; gap: 10px; }
+.sec h2 {
+  margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600;
+}
+.sec-head { display: flex; align-items: center; gap: 8px; }
+.flash { font-size: 11px; font-family: var(--font-mono); color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 1px 6px; }
+.hint { margin: 0; color: var(--muted); font-size: 13px; }
+.chain { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.fx { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px 10px; display: grid; gap: 6px; }
+.fx-head { display: flex; align-items: center; gap: 8px; }
+.fx-n {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--chip); font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+}
+.fx-head strong { flex: 1; font-weight: 600; }
+.fx-tools { display: flex; }
+.fx-tools .icon-btn { width: 28px; height: 28px; }
+.param { display: grid; grid-template-columns: 112px minmax(0, 1fr) 74px; gap: 10px; align-items: center; font-size: 13px; }
+.param span { color: var(--muted); }
+.param output { font-family: var(--font-mono); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.rvc-opts { display: grid; gap: 6px; font-size: 13px; }
+.rvc-opts label { display: flex; align-items: center; gap: 8px; }
+.rvc-opts select { flex: 1; min-width: 0; }
+select { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.gpu { margin: 0; font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
+.fx-menu { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+.fx-menu .btn { justify-content: center; }
+.curve { width: 100%; height: auto; display: block; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.curve .grid { stroke: var(--line); stroke-width: 1; }
+.curve .zero { stroke: var(--line-strong); stroke-width: 1; }
+.curve .lbl { fill: var(--faint); font-family: var(--font-mono); font-size: 9px; }
+.curve .area { fill: var(--accent-soft); stroke: none; }
+.curve .line { fill: none; stroke: var(--accent); stroke-width: 2; }
+.preset-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.preset-row select { flex: 1 1 160px; }
+.preset-row input { flex: 1 1 160px; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.confirm { display: grid; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.confirm p { margin: 0; }
+.confirm .move { display: grid; gap: 4px; font-size: 13px; }
+.btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.muted { color: var(--muted); font-size: 13px; }
+
+/* dialoghi */
+.modal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: var(--scrim); padding: 16px; }
+.dialog {
+  width: min(460px, 100%);
+  max-height: min(640px, calc(100% - 32px));
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto;
+  background: var(--win); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.dialog-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px 18px; }
+.dialog-head h2 { flex: 1; margin: 0; font-family: var(--font-display); font-size: 18px; font-weight: 700; }
+.search { margin: 0 18px 8px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.pick-list { overflow-y: auto; padding: 0 10px 12px; }
+.group { margin: 10px 8px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+.pick {
+  width: 100%; display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border-radius: 8px; border: none; background: none; cursor: pointer; text-align: left;
+}
+.pick:hover:not(:disabled) { background: var(--chip); }
+.pick .ic { color: var(--muted); }
+.pick .t { flex: 1; min-width: 0; display: grid; }
+.pick .t small { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick:disabled { cursor: default; }
+.pick.is-off { opacity: .36; }
+.pick.is-sel .check { color: var(--accent); }
+.dialog-body { padding: 4px 18px 8px; display: grid; gap: 12px; overflow-y: auto; }
+.dialog-body label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.dialog-body input { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--fg); }
+.type-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px; }
+.type-grid button { justify-content: center; }
+.type-grid button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 18px 16px; border-top: 1px solid var(--line); }
+
+.menu {
+  position: absolute; top: calc(100% - 4px); right: 10px; z-index: 15;
+  min-width: 250px; padding: 6px;
+  background: var(--win); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
+  display: grid;
+}
+.menu button { text-align: left; background: none; border: none; border-radius: 6px; padding: 7px 10px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.menu button:hover { background: var(--chip); }
+.menu hr { border: none; border-top: 1px solid var(--line); margin: 6px 4px; }
+.menu .menu-label { padding: 2px 10px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
+.menu .tick { width: 16px; color: var(--accent); }
+
+.boot {
+  position: absolute; inset: 0; z-index: 12; display: grid; place-items: center;
+  background: var(--win); color: var(--muted); font-family: var(--font-mono); font-size: 13px;
+}
+
+.toasts {
+  position: fixed; z-index: 40; left: 50%; transform: translateX(-50%);
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  width: min(520px, calc(100% - 32px));
+  display: grid; gap: 8px;
+}
+.toast {
+  background: var(--fg); color: var(--win);
+  border-radius: 10px; padding: 10px 14px; box-shadow: var(--shadow);
+  display: grid; gap: 8px; font-size: 13px;
+}
+.toast p { margin: 0; }
+.toast .btns .btn { background: transparent; color: var(--win); border-color: color-mix(in srgb, var(--win) 35%, transparent); padding: 4px 10px; }
+.toast .btns .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+@media (max-width: 560px) {
+  body { padding-block: 0; }
+  .app { border-radius: 0; border-inline: none; }
+  .row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .row-label { padding-top: 0; }
+  .fader { grid-template-columns: 56px minmax(0, 1fr) 100px; }
+  .param { grid-template-columns: minmax(0, 1fr) 70px; }
+  .param input { grid-column: 1 / -1; grid-row: 2; }
+  .proto { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
+</style>
+
+<div class="app" id="app">
+  <header class="hb">
+    <h1>Papa Mixer</h1>
+    <span class="badge">prototipo</span>
+    <span class="spacer"></span>
+    <button class="btn primary" data-action="create-open"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Plugin</button>
+    <button class="icon-btn" id="menu-btn" data-action="menu" aria-haspopup="menu" aria-expanded="false" aria-label="Altre azioni"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3.5" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="8" cy="12.5" r=".8"/></svg></button>
+    <div class="menu" id="menu" role="menu" hidden></div>
+  </header>
+  <div class="subbar">
+    <span class="summary" id="summary"></span>
+    <p class="proto">Dispositivi e plugin d'esempio, presi dal tuo setup. Le simulazioni sono nel menu ⋮.</p>
+  </div>
+  <main class="list" id="list"></main>
+  <div class="boot" id="boot" hidden>Avvio della sessione… creo i plugin con i nomi di sempre</div>
+</div>
+
+<div class="scrim" id="scrim" data-action="close-panel" hidden></div>
+<aside class="sheet" id="sheet" aria-label="Effetti del plugin" hidden></aside>
+<div class="modal" id="picker" hidden></div>
+<div class="modal" id="create" hidden></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+const ICON = {
+  mic: '<rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5"/>',
+  speaker: '<path d="M2.5 6h2.5l3.5-3v10L5 10H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"/>',
+  app: '<rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M6.5 5.5v5l4-2.5z"/>',
+  plugin: '<path d="M1.5 8h3.5M11 8h3.5"/><rect x="5" y="4" width="6" height="8" rx="1.5"/>',
+  wait: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.3 1.4"/>',
+  check: '<path d="M3 8.5l3 3 7-7"/>',
+  x: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  up: '<path d="M8 13V3M4 7l4-4 4 4"/>',
+  down: '<path d="M8 3v10M4 9l4 4 4-4"/>',
+};
+const icon = k => `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICON[k]}</svg>`;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+const num = (v, d = 0) => v.toFixed(d).replace('.', ',').replace('-', '−');
+
+// Dispositivi del sistema (esempio preso dal setup Soundrio)
+const nodes = {
+  razer:      { label: 'Razer Seiren Mini', tech: 'alsa_input.usb-Razer_Inc_Razer_Seiren_Mini-00.mono-fallback', kind: 'mic' },
+  rnnoise:    { label: 'RNNoise', tech: 'rnnoise_source', kind: 'mic' },
+  sbmic:      { label: 'SoundBoardMic', tech: 'SoundBoardMic', kind: 'mic' },
+  casse:      { label: 'Casse', tech: 'alsa_output.pci-0000_00_1f.3.analog-stereo', kind: 'sink' },
+  soundboard: { label: 'SoundBoard', tech: 'SoundBoard', kind: 'sink' },
+  mixed:      { label: 'MixedOutput', tech: 'MixedOutput', kind: 'sink' },
+  cuffie:     { label: 'Cuffie USB', tech: 'alsa_output.usb-Generic_USB_Audio-00.analog-stereo', kind: 'sink', online: false },
+  spotify:    { label: 'Spotify', tech: 'spotify', kind: 'app', target: 'spotify-morbido' },
+  firefox:    { label: 'Firefox', tech: 'Firefox', kind: 'app', target: 'casse' },
+  soundrio:   { label: 'Soundrio', tech: 'java · Soundrio', kind: 'app', target: 'mixed' },
+};
+// Collegamenti che esistono già fuori dal mixer
+const BASE = [['razer', 'rnnoise'], ['soundboard', 'sbmic'], ['mixed', 'soundboard'], ['mixed', 'casse']];
+
+const FX = {
+  hp:    { name: 'Passa alto', params: [{ k: 'f', l: 'Frequenza', min: 20, max: 2000, log: true, unit: 'Hz', def: 300 }] },
+  lp:    { name: 'Passa basso', params: [{ k: 'f', l: 'Frequenza', min: 500, max: 20000, log: true, unit: 'Hz', def: 3400 }] },
+  eq:    { name: 'EQ 3 bande', params: [
+    { k: 'lo', l: 'Bassi · 120 Hz', min: -12, max: 12, step: .5, unit: 'dB', def: 0 },
+    { k: 'mid', l: 'Medi', min: -12, max: 12, step: .5, unit: 'dB', def: 0 },
+    { k: 'mf', l: 'Frequenza medi', min: 200, max: 8000, log: true, unit: 'Hz', def: 1000 },
+    { k: 'hi', l: 'Alti · 10 kHz', min: -12, max: 12, step: .5, unit: 'dB', def: 0 }] },
+  sat:   { name: 'Saturazione', params: [{ k: 'a', l: 'Quantità', min: 0, max: 100, step: 1, unit: '%', def: 20 }] },
+  rev:   { name: 'Riverbero', params: [
+    { k: 'size', l: 'Stanza', min: 0, max: 100, step: 1, unit: '%', def: 50 },
+    { k: 'mix', l: 'Effetto', min: 0, max: 100, step: 1, unit: '%', def: 25 }] },
+  comp:  { name: 'Compressore', params: [
+    { k: 'th', l: 'Soglia', min: -60, max: 0, step: 1, unit: 'dB', def: -18 },
+    { k: 'r', l: 'Rapporto', min: 1, max: 20, step: .5, unit: ':1', def: 4 }] },
+  gate:  { name: 'Gate', params: [{ k: 'th', l: 'Soglia', min: -80, max: -10, step: 1, unit: 'dB', def: -50 }] },
+  pitch: { name: 'Pitch', params: [{ k: 'st', l: 'Semitoni', min: -12, max: 12, step: 1, unit: 'st', def: 0 }] },
+  gain:  { name: 'Guadagno', params: [{ k: 'g', l: 'Guadagno', min: -24, max: 24, step: .5, unit: 'dB', def: 0 }] },
+  rvc:   { name: 'RVC', params: [
+    { k: 'st', l: 'Pitch', min: -12, max: 12, step: 1, unit: 'st', def: 0 },
+    { k: 'ix', l: 'Peso indice', min: 0, max: 1, step: .05, unit: '', def: .6 },
+    { k: 'blk', l: 'Blocco', min: 80, max: 500, step: 10, unit: 'ms', def: 180 }] },
+};
+const RVC_MODELS = ['mia_voce.pth', 'mia_voce_v2.pth'];
+const fxDefaults = t => {
+  const p = {};
+  for (const d of FX[t].params) p[d.k] = d.def;
+  if (t === 'rvc') { p.model = RVC_MODELS[0]; p.index = true; }
+  return { t, p };
+};
+
+const state = {
+  plugins: [
+    { id: 'voce-radio', name: 'Voce radio', ins: ['rnnoise'], outs: ['soundboard'], bypass: false, vin: 100, vout: 80, meter: true,
+      chain: [{ t: 'hp', p: { f: 300 } }, { t: 'lp', p: { f: 3400 } }, { t: 'sat', p: { a: 20 } }] },
+    { id: 'spotify-morbido', name: 'Spotify morbido', ins: [], outs: ['casse'], bypass: false, vin: 100, vout: 60, meter: false,
+      chain: [{ t: 'eq', p: { lo: 3, mid: -4, mf: 3000, hi: -2 } }] },
+    { id: 'voce-rvc', name: 'Voce RVC', ins: ['voce-radio'], outs: ['cuffie'], bypass: true, vin: 100, vout: 100, meter: false,
+      chain: [{ t: 'rvc', p: { st: 0, ix: .6, blk: 180, model: 'mia_voce.pth', index: true } }] },
+  ],
+  extra: [],
+  tech: false,
+  panel: null,
+  confirmDel: false,
+  addFx: false,
+  savingPreset: false,
+  picker: null,
+  create: null,
+  presets: {
+    'Radio': [{ t: 'hp', p: { f: 300 } }, { t: 'lp', p: { f: 3400 } }, { t: 'sat', p: { a: 20 } }],
+    'Telefono': [{ t: 'hp', p: { f: 450 } }, { t: 'lp', p: { f: 2800 } }, { t: 'sat', p: { a: 40 } }, { t: 'comp', p: { th: -24, r: 6 } }],
+    'Stanza grande': [{ t: 'rev', p: { size: 85, mix: 35 } }],
+    'Voce profonda': [{ t: 'pitch', p: { st: -3 } }, { t: 'eq', p: { lo: 4, mid: -2, mf: 1200, hi: -3 } }],
+    'Voce pulita': [{ t: 'gate', p: { th: -50 } }, { t: 'hp', p: { f: 90 } }, { t: 'comp', p: { th: -18, r: 3 } }],
+  },
+};
+
+/* ---------- grafo ---------- */
+const pluginById = id => state.plugins.find(p => p.id === id);
+const kindOf = id => pluginById(id) ? 'plugin' : nodes[id].kind;
+const label = id => { const p = pluginById(id); return p ? p.name : nodes[id].label; };
+const tech = id => { const p = pluginById(id); return p ? 'papa.' + p.id : nodes[id].tech; };
+const isOffline = id => nodes[id]?.online === false;
+const appsTo = pid => Object.keys(nodes).filter(id => nodes[id].kind === 'app' && nodes[id].target === pid);
+const inputsOf = p => [...p.ins, ...appsTo(p.id)];
+const sinks = () => Object.keys(nodes).filter(id => nodes[id].kind === 'sink');
+
+function edges() {
+  const E = [...BASE, ...state.extra];
+  for (const id in nodes) if (nodes[id].kind === 'app' && nodes[id].target) E.push([id, nodes[id].target]);
+  for (const p of state.plugins) {
+    for (const s of p.ins) E.push([s, p.id]);
+    for (const d of p.outs) E.push([p.id, d]);
+  }
+  return E;
+}
+function adjacency(E, reverse = false) {
+  const m = new Map();
+  for (const [a, b] of E) {
+    const [x, y] = reverse ? [b, a] : [a, b];
+    if (!m.has(x)) m.set(x, []);
+    m.get(x).push(y);
+  }
+  return m;
+}
+function bfs(start, adj) {
+  const parent = new Map([[start, null]]);
+  const order = [];
+  const q = [start];
+  while (q.length) {
+    const n = q.shift();
+    for (const m of adj.get(n) || []) if (!parent.has(m)) { parent.set(m, n); order.push(m); q.push(m); }
+  }
+  return { parent, order };
+}
+const reach = (a, b, E = edges()) => a === b || bfs(a, adjacency(E)).parent.has(b);
+function findPath(a, b, E) {
+  const { parent } = bfs(a, adjacency(E));
+  if (!parent.has(b)) return null;
+  const path = [b];
+  while (path[0] !== a) path.unshift(parent.get(path[0]));
+  return path;
+}
+// Dopo aver aggiunto u→v: qualcosa a monte di u arriva già a valle di v per un'altra strada?
+function findDuplicate(u, v) {
+  const E = edges();
+  let dropped = false;
+  const E2 = E.filter(([a, b]) => { if (!dropped && a === u && b === v) { dropped = true; return false; } return true; });
+  const ups = [u, ...bfs(u, adjacency(E, true)).order];
+  const downs = [v, ...bfs(v, adjacency(E)).order];
+  for (const a of ups) for (const d of downs) {
+    if (a === d) continue;
+    const p = findPath(a, d, E2);
+    if (p) return { a, d, p };
+  }
+  return null;
+}
+
+/* ---------- testi ---------- */
+function fmtVal(d, v) {
+  if (d.unit === 'Hz') return v >= 1000 ? num(v / 1000, v >= 10000 ? 0 : 1) + ' kHz' : Math.round(v) + ' Hz';
+  if (d.unit === 'dB') return (v > 0 ? '+' : '') + num(v, d.step < 1 ? 1 : 0) + ' dB';
+  if (d.unit === 'st') return (v > 0 ? '+' : '') + num(v) + ' st';
+  if (d.unit === ':1') return num(v, 1) + ':1';
+  if (d.unit === '%') return num(v) + ' %';
+  if (d.unit === 'ms') return num(v) + ' ms';
+  return num(v, 2);
+}
+function fxShort(fx) {
+  const d = FX[fx.t];
+  if (fx.t === 'hp' || fx.t === 'lp') return d.name + ' ' + fmtVal(d.params[0], fx.p.f);
+  if (fx.t === 'sat') return 'Saturazione ' + fmtVal(d.params[0], fx.p.a);
+  if (fx.t === 'pitch') return 'Pitch ' + fmtVal(d.params[0], fx.p.st);
+  if (fx.t === 'rvc') return 'RVC · ' + fx.p.model;
+  if (fx.t === 'eq') return 'EQ';
+  return d.name;
+}
+const chainSummary = p => p.chain.length ? p.chain.map(fxShort).join(' → ') : 'Nessun effetto, passa così com\'è';
+function volText(v) {
+  const db = v === 0 ? '−∞' : (v >= 100 ? '+' : '') + num(60 * Math.log10(v / 100), 1);
+  return `${v} % · ${db.replace('+0,0', '0,0')} dB`;
+}
+
+/* ---------- schede ---------- */
+function chip(p, id, dir) {
+  const off = isOffline(id);
+  const k = kindOf(id);
+  const ic = off ? 'wait' : { mic: 'mic', sink: 'speaker', app: 'app', plugin: 'plugin' }[k];
+  let text = state.tech ? `<code>${esc(tech(id))}</code>` : esc(label(id));
+  if (!state.tech && dir === 'in' && k === 'sink') text = 'Audio di ' + text;
+  return `<span class="chip ${off ? 'wait' : ''}">${icon(ic)}<span class="t">${text}${off ? ' <span class="note">· in attesa</span>' : ''}</span>` +
+    `<button class="x" data-action="unlink" data-id="${p.id}" data-node="${id}" data-dir="${dir}" aria-label="Togli ${esc(label(id))}">${icon('x')}</button></span>`;
+}
+function fader(p, k, l) {
+  return `<label class="fader" for="${k}-${p.id}"><span class="f-label">${l}</span>` +
+    `<input type="range" id="${k}-${p.id}" min="0" max="150" step="1" value="${p[k]}" data-action="vol" data-k="${k}" data-id="${p.id}">` +
+    `<span class="f-val" id="${k}-val-${p.id}">${volText(p[k])}</span></label>`;
+}
+function card(p) {
+  const ins = inputsOf(p);
+  const meter = p.meter
+    ? `<button class="meter-btn" data-action="meter" data-id="${p.id}" aria-label="Nascondi il livello"><span class="bars"><span class="bar"><i id="mL-${p.id}"></i></span><span class="bar"><i id="mR-${p.id}"></i></span></span></button>`
+    : `<button class="meter-btn" data-action="meter" data-id="${p.id}">Livello</button>`;
+  return `<article class="card ${p.bypass ? 'is-bypass' : ''}" id="card-${p.id}">
+    <div class="card-head">
+      <span class="led" aria-hidden="true"></span>
+      <button class="name" data-action="open" data-id="${p.id}">${esc(p.name)}</button>
+      <button class="chain-sum" data-action="open" data-id="${p.id}" title="${esc(chainSummary(p))}">${esc(chainSummary(p))} ›</button>
+      <button class="switch" role="switch" aria-checked="${!p.bypass}" data-action="bypass" data-id="${p.id}" aria-label="Effetti di ${esc(p.name)}"><span class="track"></span><span class="sw-label">${p.bypass ? 'Bypass' : 'Attivo'}</span></button>
+    </div>
+    <div class="row"><span class="row-label">Prendi da</span><div class="chips">${ins.map(id => chip(p, id, 'in')).join('') || '<span class="none">niente</span>'}<button class="add" data-action="pick" data-dir="in" data-id="${p.id}" aria-label="Aggiungi da dove prende ${esc(p.name)}">+</button></div></div>
+    <div class="row"><span class="row-label">Manda a</span><div class="chips">${p.outs.map(id => chip(p, id, 'out')).join('') || '<span class="none">niente</span>'}<button class="add" data-action="pick" data-dir="out" data-id="${p.id}" aria-label="Aggiungi dove manda ${esc(p.name)}">+</button></div></div>
+    <div class="faders">${fader(p, 'vin', 'Ingresso')}${fader(p, 'vout', 'Uscita')}${meter}</div>
+  </article>`;
+}
+function renderSummary() {
+  const n = state.plugins.length;
+  const parts = [n === 1 ? '1 plugin' : `${n} plugin`];
+  const byp = state.plugins.filter(p => p.bypass).length;
+  if (byp) parts.push(`${byp} in bypass`);
+  const waiting = new Set();
+  for (const p of state.plugins) for (const id of [...p.ins, ...p.outs]) if (isOffline(id)) waiting.add(label(id));
+  if (waiting.size) parts.push(`in attesa di ${[...waiting].join(', ')}`);
+  document.getElementById('summary').textContent = parts.join(' · ');
+}
+function renderCards() {
+  const list = document.getElementById('list');
+  list.innerHTML = state.plugins.length
+    ? state.plugins.map(card).join('')
+    : '<div class="empty">Nessun plugin. Creane uno con <strong>+ Plugin</strong>.</div>';
+}
+function render() {
+  renderSummary();
+  renderCards();
+  if (state.panel) renderPanel();
+}
+
+/* ---------- pannello effetti ---------- */
+const FS = 48000;
+function biquad(type, f0, g, Q) {
+  const A = 10 ** (g / 40), w = 2 * Math.PI * f0 / FS, c = Math.cos(w), s = Math.sin(w), al = s / (2 * Q), sa = 2 * Math.sqrt(A) * al;
+  switch (type) {
+    case 'lp': return [(1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al];
+    case 'hp': return [(1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al];
+    case 'pk': return [1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A];
+    case 'ls': return [A * ((A + 1) - (A - 1) * c + sa), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sa),
+      (A + 1) + (A - 1) * c + sa, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sa];
+    case 'hs': return [A * ((A + 1) + (A - 1) * c + sa), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sa),
+      (A + 1) - (A - 1) * c + sa, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sa];
+  }
+}
+function magDb(k, f) {
+  const w = 2 * Math.PI * f / FS, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const nr = k[0] + k[1] * c1 + k[2] * c2, ni = -(k[1] * s1 + k[2] * s2);
+  const dr = k[3] + k[4] * c1 + k[5] * c2, di = -(k[4] * s1 + k[5] * s2);
+  return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+function filtersOf(p) {
+  const out = [];
+  for (const fx of p.chain) {
+    if (fx.t === 'hp' || fx.t === 'lp') out.push(biquad(fx.t, fx.p.f, 0, Math.SQRT1_2));
+    if (fx.t === 'eq') out.push(biquad('ls', 120, fx.p.lo, 0), biquad('pk', fx.p.mf, fx.p.mid, 1), biquad('hs', 10000, fx.p.hi, 0));
+  }
+  return out;
+}
+function curveInner(p) {
+  const L = 30, R = 352, T = 8, B = 122, top = 12, bot = -30;
+  const fx = f => L + (R - L) * Math.log10(f / 20) / 3;
+  const fy = db => T + (B - T) * (top - Math.max(bot, Math.min(top, db))) / (top - bot);
+  const fl = filtersOf(p);
+  let svg = '';
+  for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) svg += `<line class="grid" x1="${fx(f)}" x2="${fx(f)}" y1="${T}" y2="${B}"/>`;
+  for (const db of [12, -12, -24]) svg += `<line class="grid" x1="${L}" x2="${R}" y1="${fy(db)}" y2="${fy(db)}"/>`;
+  svg += `<line class="zero" x1="${L}" x2="${R}" y1="${fy(0)}" y2="${fy(0)}"/>`;
+  for (const db of [12, 0, -12, -24]) svg += `<text class="lbl" x="${L - 4}" y="${fy(db) + 3}" text-anchor="end">${db > 0 ? '+' : ''}${num(db)}</text>`;
+  for (const [f, t] of [[100, '100 Hz'], [1000, '1 kHz'], [10000, '10 kHz']]) svg += `<text class="lbl" x="${fx(f)}" y="${B + 12}" text-anchor="middle">${t}</text>`;
+  const pts = [];
+  for (let i = 0; i <= 140; i++) {
+    const f = 20 * 10 ** (3 * i / 140);
+    const db = fl.reduce((s, k) => s + magDb(k, f), 0);
+    pts.push(`${fx(f).toFixed(1)},${fy(db).toFixed(1)}`);
+  }
+  svg += `<path class="area" d="M${L},${B} L${pts.join(' L')} L${R},${B} Z"/>`;
+  svg += `<path class="line" d="M${pts.join(' L')}"/>`;
+  return svg;
+}
+const toSlider = (d, v) => d.log ? Math.round(1000 * Math.log(v / d.min) / Math.log(d.max / d.min)) : v;
+function fromSlider(d, x) {
+  if (!d.log) return +x;
+  const v = d.min * (d.max / d.min) ** (x / 1000);
+  const step = v < 100 ? 1 : v < 1000 ? 5 : v < 10000 ? 50 : 100;
+  return Math.round(v / step) * step;
+}
+function fxBlock(p, fx, i) {
+  const d = FX[fx.t];
+  const params = d.params.map(pd => {
+    const id = `fx-${i}-${pd.k}`;
+    const attrs = pd.log ? 'min="0" max="1000" step="1"' : `min="${pd.min}" max="${pd.max}" step="${pd.step}"`;
+    return `<label class="param" for="${id}"><span>${pd.l}</span><input type="range" id="${id}" ${attrs} value="${toSlider(pd, fx.p[pd.k])}" data-action="param" data-i="${i}" data-k="${pd.k}"><output id="${id}-v">${fmtVal(pd, fx.p[pd.k])}</output></label>`;
+  }).join('');
+  const rvc = fx.t === 'rvc' ? `<div class="rvc-opts">
+      <label for="rvc-model-${i}">Modello <select id="rvc-model-${i}" data-action="rvc-model" data-i="${i}">${RVC_MODELS.map(m => `<option ${m === fx.p.model ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+      <label for="rvc-index-${i}"><input type="checkbox" id="rvc-index-${i}" data-action="rvc-index" data-i="${i}" ${fx.p.index ? 'checked' : ''}> Usa anche ${esc(fx.p.model.replace('.pth', '.index'))}</label>
+      <p class="gpu" id="rvc-info-${i}">${rvcInfo(fx)}</p></div>` : '';
+  return `<li class="fx"><div class="fx-head"><span class="fx-n">${i + 1}</span><strong>${d.name}</strong><span class="fx-tools">
+      <button class="icon-btn" data-action="fx-move" data-i="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="Sposta prima">${icon('up')}</button>
+      <button class="icon-btn" data-action="fx-move" data-i="${i}" data-dir="1" ${i === p.chain.length - 1 ? 'disabled' : ''} aria-label="Sposta dopo">${icon('down')}</button>
+      <button class="icon-btn" data-action="fx-del" data-i="${i}" aria-label="Togli ${d.name}">${icon('x')}</button></span></div>${rvc}${params}</li>`;
+}
+const rvcInfo = fx => `GPU · circa ${fx.p.index ? '1,4' : '1,2'} GB di VRAM · latenza circa ${fx.p.blk + 40} ms`;
+
+function renderPanel() {
+  const p = pluginById(state.panel);
+  const sheet = document.getElementById('sheet');
+  if (!p) { closePanel(); return; }
+  const hasCurve = p.chain.some(f => ['hp', 'lp', 'eq'].includes(f.t));
+  const apps = appsTo(p.id);
+  const deps = state.plugins.filter(q => q.id !== p.id && (q.ins.includes(p.id) || q.outs.includes(p.id)));
+  const del = !state.confirmDel
+    ? `<div><button class="btn danger" data-action="del-ask">Elimina plugin</button></div>`
+    : `<div class="confirm"><p>Eliminare <strong>${esc(p.name)}</strong>?</p>
+        ${apps.map(a => `<label class="move" for="mv-${a}">${esc(label(a))} era mandato qui. Spostalo su:<select id="mv-${a}">${sinks().map(s => `<option value="${s}" ${s === 'casse' ? 'selected' : ''}>${esc(label(s))}</option>`).join('')}</select></label>`).join('')}
+        ${deps.length ? `<p class="muted">${deps.map(q => esc(q.name)).join(', ')} ${deps.length > 1 ? 'perdono' : 'perde'} il collegamento con questo plugin.</p>` : ''}
+        <div class="btns"><button class="btn danger-solid" data-action="del-do">Elimina</button><button class="btn" data-action="del-cancel">Annulla</button></div></div>`;
+  sheet.innerHTML = `
+    <div class="sheet-head"><input id="plugin-name" class="name-input" value="${esc(p.name)}" aria-label="Nome del plugin"><button class="icon-btn" data-action="close-panel" aria-label="Chiudi">${icon('x')}</button></div>
+    <p class="tech-line"><code>papa.${esc(p.id)}</code> · ingresso e uscita con questo nome</p>
+    <section class="sec">
+      <div class="sec-head"><h2>Catena</h2><span class="flash" id="flash" hidden>riavviato · 0,1 s</span></div>
+      <p class="hint">L'audio passa dagli effetti in quest'ordine. Aggiungere, togliere o spostare un effetto riavvia solo questo plugin; i cursori agiscono subito.</p>
+      ${p.chain.length ? `<ol class="chain">${p.chain.map((fx, i) => fxBlock(p, fx, i)).join('')}</ol>` : '<p class="muted">Nessun effetto: l\'audio passa così com\'è, con i soli volumi.</p>'}
+      ${state.addFx
+        ? `<div class="fx-menu">${Object.keys(FX).map(t => `<button class="btn" data-action="fx-add" data-t="${t}">${FX[t].name}</button>`).join('')}<button class="btn" data-action="fx-menu">Annulla</button></div>`
+        : `<div><button class="btn" data-action="fx-menu">+ Effetto</button></div>`}
+    </section>
+    ${hasCurve ? `<section class="sec"><h2>Risposta in frequenza</h2><svg class="curve" id="curve" viewBox="0 0 360 140" role="img" aria-label="Curva di risposta dei filtri">${curveInner(p)}</svg></section>` : ''}
+    <section class="sec"><h2>Preset</h2>
+      <div class="preset-row"><select id="preset-select" data-action="preset" aria-label="Applica un preset"><option value="">Applica un preset…</option>${Object.keys(state.presets).map(n => `<option>${esc(n)}</option>`).join('')}</select>
+      ${state.savingPreset ? '' : '<button class="btn" data-action="preset-save-open">Salva come preset…</button>'}</div>
+      ${state.savingPreset ? `<div class="preset-row"><input id="preset-name" placeholder="Nome del preset" aria-label="Nome del preset"><button class="btn primary" data-action="preset-save">Salva</button><button class="btn" data-action="preset-save-cancel">Annulla</button></div>` : ''}
+    </section>
+    <section class="sec">${del}</section>`;
+}
+function openPanel(id) {
+  const reopen = state.panel === id;
+  state.panel = id; state.confirmDel = false; state.addFx = false; state.savingPreset = false;
+  renderPanel();
+  document.getElementById('sheet').hidden = false;
+  document.getElementById('scrim').hidden = false;
+  if (!reopen) document.getElementById('sheet').scrollTop = 0;
+}
+function closePanel() {
+  state.panel = null;
+  document.getElementById('sheet').hidden = true;
+  document.getElementById('scrim').hidden = true;
+}
+function restarted() {
+  const f = document.getElementById('flash');
+  if (!f) return;
+  f.hidden = false;
+  clearTimeout(restarted.t);
+  restarted.t = setTimeout(() => { const g = document.getElementById('flash'); if (g) g.hidden = true; }, 1600);
+}
+
+/* ---------- scelta sorgenti e uscite ---------- */
+function pickerGroups(p, dir) {
+  const others = state.plugins.filter(q => q.id !== p.id).map(q => q.id);
+  const ids = k => Object.keys(nodes).filter(id => nodes[id].kind === k);
+  if (dir === 'in') return [
+    ['Microfoni', ids('mic'), () => ''],
+    ['Audio di un\'uscita', ids('sink'), id => isOffline(id) ? 'non collegato' : 'tutto ciò che arriva qui'],
+    ['App in riproduzione', ids('app'), id => 'ora su ' + label(nodes[id].target)],
+    ['Altri plugin', others, () => 'uscita'],
+  ];
+  return [
+    ['Uscite', ids('sink'), id => isOffline(id) ? 'non collegato, il plugin aspetta' : ''],
+    ['Altri plugin', others, () => 'ingresso'],
+  ];
+}
+function renderPickList() {
+  const { pid, dir, q } = state.picker;
+  const p = pluginById(pid);
+  const E = edges();
+  const needle = q.trim().toLowerCase();
+  let html = '';
+  for (const [title, ids, sub] of pickerGroups(p, dir)) {
+    const items = ids.filter(id => !needle || label(id).toLowerCase().includes(needle) || tech(id).toLowerCase().includes(needle));
+    if (!items.length) continue;
+    html += `<div class="group">${title}</div>`;
+    for (const id of items) {
+      const k = kindOf(id);
+      const sel = dir === 'in' ? (p.ins.includes(id) || (k === 'app' && nodes[id].target === p.id)) : p.outs.includes(id);
+      const off = !sel && (dir === 'in' ? (k !== 'app' && reach(p.id, id, E)) : reach(id, p.id, E));
+      const ic = isOffline(id) ? 'wait' : { mic: 'mic', sink: 'speaker', app: 'app', plugin: 'plugin' }[k];
+      const s = state.tech ? tech(id) : sub(id);
+      html += `<button class="pick ${sel ? 'is-sel' : ''} ${off ? 'is-off' : ''}" data-action="choose" data-node="${id}" ${sel || off ? 'disabled' : ''}>${icon(ic)}<span class="t">${esc(label(id))}${s ? `<small>${esc(s)}</small>` : ''}</span>${sel ? `<span class="check">${icon('check')}</span>` : ''}</button>`;
+    }
+  }
+  document.getElementById('pick-list').innerHTML = html || '<p class="muted" style="padding:8px">Nessun risultato.</p>';
+}
+function openPicker(pid, dir) {
+  state.picker = { pid, dir, q: '' };
+  const p = pluginById(pid);
+  const el = document.getElementById('picker');
+  el.innerHTML = `<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+    <div class="dialog-head"><h2 id="picker-title">${dir === 'in' ? 'Prendi da' : 'Manda a'} · ${esc(p.name)}</h2><button class="icon-btn" data-action="picker-close" aria-label="Chiudi">${icon('x')}</button></div>
+    <input class="search" id="picker-search" placeholder="Cerca" aria-label="Cerca" autocomplete="off">
+    <div class="pick-list" id="pick-list"></div><div></div></div>`;
+  el.hidden = false;
+  renderPickList();
+  document.getElementById('picker-search').focus();
+}
+function closePicker() { state.picker = null; document.getElementById('picker').hidden = true; }
+
+function choose(id) {
+  const { pid, dir } = state.picker;
+  const p = pluginById(pid);
+  let undo, edge, note = '';
+  if (dir === 'in' && nodes[id]?.kind === 'app') {
+    const prev = nodes[id].target;
+    nodes[id].target = p.id;
+    undo = () => { nodes[id].target = prev; };
+    edge = [id, p.id];
+    note = `${esc(label(id))} spostato qui da ${esc(label(prev))}. Lo ricorderà anche la prossima volta che apri l'app.`;
+  } else if (dir === 'in') {
+    p.ins.push(id);
+    undo = () => { p.ins = p.ins.filter(x => x !== id); };
+    edge = [id, p.id];
+  } else {
+    p.outs.push(id);
+    undo = () => { p.outs = p.outs.filter(x => x !== id); };
+    edge = [p.id, id];
+  }
+  closePicker();
+  render();
+  const dup = findDuplicate(edge[0], edge[1]);
+  if (dup) {
+    toast(`<strong>${esc(label(dup.d))}</strong> riceverà ${esc(label(dup.a))} due volte: c'è già il percorso ${dup.p.map(x => esc(label(x))).join(' → ')}.`,
+      [{ label: 'Togli questo collegamento', fn: () => { undo(); render(); } }, { label: 'Lascia così' }], { sticky: true });
+  } else if (note) {
+    toast(note);
+  }
+}
+
+/* ---------- creazione ---------- */
+function slug(name) {
+  const base = name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'plugin';
+  let s = base, n = 2;
+  while (pluginById(s) || nodes[s]) s = `${base}-${n++}`;
+  return s;
+}
+function suggestName(t) {
+  const base = t ? FX[t].name : 'Nuovo plugin';
+  let s = base, n = 2;
+  while (state.plugins.some(p => p.name === s)) s = `${base} ${n++}`;
+  return s;
+}
+function renderCreate() {
+  const c = state.create;
+  const el = document.getElementById('create');
+  el.innerHTML = `<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="create-title">
+    <div class="dialog-head"><h2 id="create-title">Nuovo plugin</h2><button class="icon-btn" data-action="create-close" aria-label="Chiudi">${icon('x')}</button></div>
+    <div></div>
+    <div class="dialog-body">
+      <div><div class="group" style="margin:0 0 6px">Primo effetto</div>
+      <div class="type-grid">${Object.keys(FX).map(t => `<button class="btn" data-action="create-type" data-t="${t}" aria-pressed="${c.t === t}">${FX[t].name}</button>`).join('')}<button class="btn" data-action="create-type" data-t="" aria-pressed="${c.t === ''}">Nessuno</button></div></div>
+      <label for="new-name">Nome<input id="new-name" value="${esc(c.name)}" autocomplete="off"></label>
+      <p class="muted" style="margin:0">Il plugin compare subito nel sistema come un'uscita audio e un microfono con questo nome. Poi scegli da dove prende e dove manda.</p>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-action="create-close">Annulla</button><button class="btn primary" data-action="create-do">Crea</button></div></div>`;
+}
+function openCreate() {
+  state.create = { t: 'lp', name: suggestName('lp'), edited: false };
+  renderCreate();
+  document.getElementById('create').hidden = false;
+  document.getElementById('new-name').focus();
+}
+function closeCreate() { state.create = null; document.getElementById('create').hidden = true; }
+
+/* ---------- avvisi ---------- */
+function toast(msg, actions = [], { sticky = false } = {}) {
+  const box = document.getElementById('toasts');
+  while (box.children.length >= 3) box.firstChild.remove();
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<p>${msg}</p>` + (actions.length ? `<div class="btns">${actions.map((a, i) => `<button class="btn ${i === 0 ? 'primary' : ''}" data-ti="${i}">${esc(a.label)}</button>`).join('')}</div>` : '');
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-ti]');
+    if (!b) return;
+    actions[+b.dataset.ti].fn?.();
+    el.remove();
+  });
+  box.appendChild(el);
+  if (!sticky) setTimeout(() => el.remove(), actions.length ? 7000 : 4500);
+}
+
+/* ---------- menu e simulazioni ---------- */
+function renderMenu() {
+  const off = isOffline('cuffie');
+  document.getElementById('menu').innerHTML = `
+    <button role="menuitemcheckbox" aria-checked="${state.tech}" data-action="tech"><span class="tick">${state.tech ? icon('check') : ''}</span>Mostra nomi tecnici</button>
+    <button role="menuitem" data-action="qpwgraph"><span class="tick"></span>Apri qpwgraph</button>
+    <hr><div class="menu-label">Simula</div>
+    <button role="menuitem" data-action="sim-link"><span class="tick"></span>Collegamento fatto in qpwgraph</button>
+    <button role="menuitem" data-action="sim-cycle"><span class="tick"></span>Ciclo fatto in qpwgraph</button>
+    <button role="menuitem" data-action="sim-cuffie"><span class="tick"></span>${off ? 'Collega' : 'Stacca'} le Cuffie USB</button>
+    <button role="menuitem" data-action="sim-boot"><span class="tick"></span>Riavvio del PC</button>`;
+}
+function toggleMenu(force) {
+  const m = document.getElementById('menu');
+  const open = force ?? m.hidden;
+  if (open) renderMenu();
+  m.hidden = !open;
+  document.getElementById('menu-btn').setAttribute('aria-expanded', String(open));
+}
+
+const actions = {
+  'create-open': () => openCreate(),
+  'create-close': () => closeCreate(),
+  'create-type': t => {
+    const c = state.create;
+    c.t = t.dataset.t;
+    c.name = document.getElementById('new-name').value;
+    if (!c.edited) c.name = suggestName(c.t);
+    renderCreate();
+  },
+  'create-do': () => {
+    const c = state.create;
+    const name = document.getElementById('new-name').value.trim() || suggestName(c.t);
+    const p = { id: slug(name), name, ins: [], outs: [], bypass: false, vin: 100, vout: 100, meter: false, chain: c.t ? [fxDefaults(c.t)] : [] };
+    state.plugins.push(p);
+    closeCreate();
+    render();
+    const el = document.getElementById('card-' + p.id);
+    el.classList.add('is-new');
+    el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+    setTimeout(() => el.classList.remove('is-new'), 2500);
+    toast(`<strong>${esc(name)}</strong> creato. Ora scegli da dove prende e dove manda.`);
+  },
+  menu: () => toggleMenu(),
+  tech: () => { state.tech = !state.tech; toggleMenu(false); render(); },
+  qpwgraph: () => { toggleMenu(false); toast('Nell\'app vera qui si apre qpwgraph.'); },
+  'sim-link': () => {
+    toggleMenu(false);
+    const E = edges();
+    for (const p of state.plugins) for (const id of Object.keys(nodes).filter(n => nodes[n].kind === 'mic')) {
+      if (p.ins.includes(id) || reach(p.id, id, E)) continue;
+      p.ins.push(id);
+      render();
+      toast(`In qpwgraph hai collegato ${esc(label(id))} a <strong>${esc(p.name)}</strong>. Salvato: ci sarà anche dopo il riavvio.`,
+        [{ label: 'Annulla', fn: () => { p.ins = p.ins.filter(x => x !== id); render(); } }]);
+      return;
+    }
+    toast('Nessun collegamento nuovo da simulare.');
+  },
+  'sim-cycle': () => {
+    toggleMenu(false);
+    const E = edges();
+    for (const p of state.plugins) for (const id of sinks()) {
+      if (id !== p.id && reach(p.id, id, E)) {
+        toast(`Ho staccato ${esc(label(id))} → ${esc(p.name)}, fatto in qpwgraph: l'audio sarebbe tornato su sé stesso.`);
+        return;
+      }
+    }
+    toast('Nessun ciclo possibile con questi collegamenti.');
+  },
+  'sim-cuffie': () => {
+    toggleMenu(false);
+    nodes.cuffie.online = !nodes.cuffie.online;
+    render();
+    const users = state.plugins.filter(p => p.outs.includes('cuffie')).map(p => p.name);
+    if (nodes.cuffie.online) toast(`Cuffie USB collegate.${users.length ? ` ${esc(users.join(', '))} ci manda di nuovo l'audio.` : ''}`);
+    else toast(`Cuffie USB staccate.${users.length ? ` ${esc(users.join(', '))} le aspetta e non manda l'audio altrove.` : ''}`);
+  },
+  'sim-boot': () => {
+    toggleMenu(false);
+    closePanel();
+    const boot = document.getElementById('boot');
+    boot.hidden = false;
+    setTimeout(() => {
+      boot.hidden = true;
+      render();
+      const n = state.plugins.length;
+      const wait = state.plugins.filter(p => [...p.ins, ...p.outs].some(isOffline)).map(p => p.name);
+      toast(`Sessione avviata: ${n} plugin con gli stessi nomi, collegamenti e volumi di prima.${wait.length ? ` ${esc(wait.join(', '))} aspetta un dispositivo non collegato.` : ''}`);
+    }, 1300);
+  },
+  open: t => openPanel(t.dataset.id),
+  'close-panel': () => closePanel(),
+  bypass: t => {
+    const p = pluginById(t.dataset.id);
+    p.bypass = !p.bypass;
+    render();
+  },
+  meter: t => {
+    const p = pluginById(t.dataset.id);
+    p.meter = !p.meter;
+    renderCards();
+  },
+  pick: t => openPicker(t.dataset.id, t.dataset.dir),
+  'picker-close': () => closePicker(),
+  choose: t => choose(t.dataset.node),
+  unlink: t => {
+    const p = pluginById(t.dataset.id);
+    const id = t.dataset.node;
+    if (t.dataset.dir === 'in' && nodes[id]?.kind === 'app') {
+      nodes[id].target = 'casse';
+      toast(`${esc(label(id))} torna su Casse.`, [{ label: 'Annulla', fn: () => { nodes[id].target = p.id; render(); } }]);
+    } else if (t.dataset.dir === 'in') {
+      const i = p.ins.indexOf(id);
+      p.ins.splice(i, 1);
+      toast(`${esc(p.name)} non prende più da ${esc(label(id))}.`, [{ label: 'Annulla', fn: () => { p.ins.splice(i, 0, id); render(); } }]);
+    } else {
+      const i = p.outs.indexOf(id);
+      p.outs.splice(i, 1);
+      toast(`${esc(p.name)} non manda più a ${esc(label(id))}.`, [{ label: 'Annulla', fn: () => { p.outs.splice(i, 0, id); render(); } }]);
+    }
+    render();
+  },
+  'fx-menu': () => { state.addFx = !state.addFx; renderPanel(); },
+  'fx-add': t => {
+    const p = pluginById(state.panel);
+    p.chain.push(fxDefaults(t.dataset.t));
+    state.addFx = false;
+    render(); restarted();
+  },
+  'fx-move': t => {
+    const p = pluginById(state.panel);
+    const i = +t.dataset.i, j = i + +t.dataset.dir;
+    [p.chain[i], p.chain[j]] = [p.chain[j], p.chain[i]];
+    render(); restarted();
+  },
+  'fx-del': t => {
+    const p = pluginById(state.panel);
+    const i = +t.dataset.i;
+    const [fx] = p.chain.splice(i, 1);
+    render(); restarted();
+    toast(`${FX[fx.t].name} tolto da ${esc(p.name)}.`, [{ label: 'Annulla', fn: () => { p.chain.splice(i, 0, fx); render(); } }]);
+  },
+  'preset-save-open': () => { state.savingPreset = true; renderPanel(); document.getElementById('preset-name').focus(); },
+  'preset-save-cancel': () => { state.savingPreset = false; renderPanel(); },
+  'preset-save': () => {
+    const p = pluginById(state.panel);
+    const name = document.getElementById('preset-name').value.trim();
+    if (!name) { document.getElementById('preset-name').focus(); return; }
+    state.presets[name] = clone(p.chain);
+    state.savingPreset = false;
+    renderPanel();
+    toast(`Preset <strong>${esc(name)}</strong> salvato.`);
+  },
+  'del-ask': () => { state.confirmDel = true; renderPanel(); },
+  'del-cancel': () => { state.confirmDel = false; renderPanel(); },
+  'del-do': () => {
+    const p = pluginById(state.panel);
+    for (const a of appsTo(p.id)) nodes[a].target = document.getElementById('mv-' + a).value;
+    for (const q of state.plugins) { q.ins = q.ins.filter(x => x !== p.id); q.outs = q.outs.filter(x => x !== p.id); }
+    state.plugins = state.plugins.filter(q => q !== p);
+    closePanel();
+    render();
+    toast(`<strong>${esc(p.name)}</strong> eliminato.`);
+  },
+};
+
+document.addEventListener('click', e => {
+  const m = document.getElementById('menu');
+  if (!m.hidden && !e.target.closest('#menu') && !e.target.closest('#menu-btn')) toggleMenu(false);
+  if (e.target.id === 'picker') return closePicker();
+  if (e.target.id === 'create') return closeCreate();
+  const t = e.target.closest('[data-action]');
+  if (!t || t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
+  actions[t.dataset.action]?.(t, e);
+});
+
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'picker-search') { state.picker.q = t.value; renderPickList(); return; }
+  if (t.id === 'new-name') { state.create.edited = true; state.create.name = t.value; return; }
+  if (t.id === 'plugin-name') {
+    const p = pluginById(state.panel);
+    p.name = t.value || p.name;
+    renderCards(); renderSummary();
+    return;
+  }
+  if (t.dataset.action === 'vol') {
+    const p = pluginById(t.dataset.id);
+    p[t.dataset.k] = +t.value;
+    document.getElementById(`${t.dataset.k}-val-${p.id}`).textContent = volText(p[t.dataset.k]);
+    return;
+  }
+  if (t.dataset.action === 'param') {
+    const p = pluginById(state.panel);
+    const fx = p.chain[+t.dataset.i];
+    const d = FX[fx.t].params.find(x => x.k === t.dataset.k);
+    fx.p[d.k] = fromSlider(d, t.value);
+    document.getElementById(`${t.id}-v`).textContent = fmtVal(d, fx.p[d.k]);
+    const curve = document.getElementById('curve');
+    if (curve) curve.innerHTML = curveInner(p);
+    if (fx.t === 'rvc') document.getElementById(`rvc-info-${t.dataset.i}`).textContent = rvcInfo(fx);
+    renderCards();
+  }
+});
+
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.action === 'rvc-model' || t.dataset.action === 'rvc-index') {
+    const fx = pluginById(state.panel).chain[+t.dataset.i];
+    if (t.dataset.action === 'rvc-model') fx.p.model = t.value; else fx.p.index = t.checked;
+    render();
+    if (t.dataset.action === 'rvc-model') restarted();
+  }
+  if (t.dataset.action === 'preset' && t.value) {
+    const p = pluginById(state.panel);
+    const prev = clone(p.chain);
+    const name = t.value;
+    p.chain = clone(state.presets[name]);
+    render(); restarted();
+    toast(`Preset <strong>${esc(name)}</strong> applicato a ${esc(p.name)}.`, [{ label: 'Annulla', fn: () => { p.chain = prev; render(); } }]);
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (state.picker) return closePicker();
+  if (state.create) return closeCreate();
+  if (!document.getElementById('menu').hidden) return toggleMenu(false);
+  if (state.panel) closePanel();
+});
+
+/* ---------- livelli (finti) ---------- */
+const levels = {};
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let last = 0;
+function tick(now) {
+  if (now - last > 70) {
+    last = now;
+    for (const p of state.plugins) {
+      if (!p.meter) continue;
+      const live = inputsOf(p).some(id => !isOffline(id));
+      const gain = (p.vin / 100) * (p.vout / 100);
+      for (const ch of ['L', 'R']) {
+        const el = document.getElementById(`m${ch}-${p.id}`);
+        if (!el) continue;
+        const key = p.id + ch;
+        const target = live ? (still ? .55 : .25 + Math.random() * .55) * Math.min(1.2, gain) : 0;
+        levels[key] = (levels[key] ?? 0) * .55 + target * .45;
+        el.style.clipPath = `inset(0 ${Math.max(0, 100 - levels[key] * 100).toFixed(1)}% 0 0)`;
+      }
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+render();
+requestAnimationFrame(tick);
+</script>

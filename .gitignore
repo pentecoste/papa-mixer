@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+# built by install.sh (python3 -m papa_mixer.native)
+*.so
+*.so.part
+# voice models and their indexes are yours, not the program's
+*.pth
+*.index
