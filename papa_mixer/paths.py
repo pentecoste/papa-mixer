@@ -79,3 +79,8 @@ def voice_conf(plugin_id: str) -> Path:
 
 def voice_status(plugin_id: str) -> Path:
     return RUN_DIR / f"{plugin_id}.voice.status"
+
+
+def voice_speech(plugin_id: str) -> Path:
+    """The voice conversion worker's socket for text to speech (whole sentences, see voice.worker)."""
+    return RUN_DIR / f"{plugin_id}.speech.sock"

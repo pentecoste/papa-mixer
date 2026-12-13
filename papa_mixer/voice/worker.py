@@ -18,16 +18,32 @@ milliseconds of silence, where it cannot be heard.
 In bypass it stays linked and plays silence (the engine links the dry audio
 around it), so the audio keeps flowing and nothing stale is left queued.
 The conversion itself is in rvc.convert.
+
+Text to speech comes another way (Speech): its sentences are there whole
+before they are said, so instead of going through the stream block by block
+they come on a local socket, are converted whole and are mixed into what
+the worker plays. Over the socket (tts.worker is the other end):
+
+    worker: "ok\n" (or "busy\n": no voice loaded yet; then nothing more)
+    client: for each sentence, <rate> <samples> (two little-endian uint32) and the samples
+            (mono int16); then 0 0: that was all
+    worker: "done\n" once all of it was played
+
+Closing the connection drops whatever of it was not played yet (Stop).
 """
 
 from __future__ import annotations
 
 import array
+import collections
 import ctypes
 import fcntl
 import json
 import os
+import select
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import termios
@@ -168,6 +184,99 @@ class Bridge:
             self.start_player()
 
 
+class Speech:
+    """Text to speech, converted a whole sentence at a time and mixed into the output (see the top)."""
+
+    def __init__(self, path: str, gpu: threading.Lock):
+        self.path = Path(path)
+        self.gpu = gpu  # the stream's blocks and the sentences take turns on the GPU
+        self.converter: Converter | None = None  # kept up to date by main
+        self.rate = 48000
+        self.lock = threading.Lock()
+        self.pending: collections.deque[np.ndarray] = collections.deque()
+        self.speaker = 0  # the connection whose sentences are pending: a new one replaces it
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        self.path.unlink(missing_ok=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(self.path))
+        os.chmod(self.path, 0o600)
+        server.listen()
+        while True:
+            conn, _ = server.accept()
+            threading.Thread(target=self._client, args=(conn,), daemon=True).start()
+
+    def _client(self, conn: socket.socket) -> None:
+        with self.lock:
+            self.speaker += 1
+            me = self.speaker
+            self.pending.clear()
+        try:
+            converter = self.converter
+            if converter is None:
+                conn.sendall(b"busy\n")
+                return
+            conn.sendall(b"ok\n")
+            stream = conn.makefile("rb")
+            while len(header := stream.read(8)) == 8:
+                rate, count = struct.unpack("<II", header)
+                if count == 0:
+                    while True:  # until all of it is said, someone else speaks, or Stop (the client went away)
+                        with self.lock:
+                            if self.speaker != me or not self.pending:
+                                break
+                        if select.select([conn], [], [], 0.02)[0] and not conn.recv(1, socket.MSG_PEEK):
+                            return
+                    if self.speaker == me:
+                        conn.sendall(b"done\n")
+                    return
+                data = stream.read(2 * count)
+                if len(data) < 2 * count:
+                    return
+                samples = np.frombuffer(data, np.int16).astype(np.float32) / 32768
+                started = time.perf_counter()
+                with self.gpu:
+                    converter = self.converter or converter
+                    y = converter.convert_whole(samples, rate)
+                log(f"text to speech: {count / rate:.1f} s converted in {time.perf_counter() - started:.2f} s")
+                with self.lock:
+                    if self.speaker != me:
+                        return
+                    self.pending.append(y)
+        except OSError:
+            pass  # the client went away (Stop)
+        except Exception as error:
+            log(f"text to speech: {describe(error)}")
+            traceback.print_exc()
+        finally:
+            with self.lock:
+                if self.speaker == me:
+                    self.pending.clear()
+            conn.close()
+
+    def waiting(self) -> bool:
+        with self.lock:
+            return bool(self.pending)
+
+    def mix(self, y: np.ndarray) -> np.ndarray:
+        """y with the next len(y) samples of what is to be said added in."""
+        with self.lock:
+            if not self.pending:
+                return y
+            y, at = y.copy(), 0
+            while at < len(y) and self.pending:
+                head = self.pending[0]
+                n = min(len(head), len(y) - at)
+                y[at:at + n] += head[:n]
+                at += n
+                if n == len(head):
+                    self.pending.popleft()
+                else:
+                    self.pending[0] = head[n:]
+            return y
+
+
 def warm_up_in_background() -> bool:
     """After a slow start (the cached GPU code was gone: a driver update), build the rest of it now,
     quietly, so that the next start is quick again."""
@@ -197,6 +306,8 @@ def main() -> None:
     status = Status(settings["status"])
     status.set("loading", "Loading the voice model…")
     pipes = Bridge(settings)
+    gpu = threading.Lock()
+    speech = Speech(settings["speech"], gpu) if settings.get("speech") else None
     converter: Converter | None = None
     failed_at, idle_since, count, slow = 0.0, time.monotonic(), 0, 0
     fresh_player, warming = True, False
@@ -227,10 +338,14 @@ def main() -> None:
                     warming = warm_up_in_background()
                 status.set("running")
 
+            if speech:
+                speech.converter = converter
             x = pipes.take(converter.block, timeout=IDLE)
             if x is None:
-                idle_since = idle_since or time.monotonic()
-                continue
+                if not (speech and speech.waiting()):
+                    idle_since = idle_since or time.monotonic()
+                    continue
+                x = np.zeros(converter.block, np.float32)  # nothing comes in, but there is something to say
             rate = settings["rate"]
             if idle_since:
                 # Starting, or back after a pause (nothing was playing) or new block sizes:
@@ -247,8 +362,11 @@ def main() -> None:
             elif np.abs(x).max() < SILENT:
                 y = converter.skip(x)
             else:
-                y = converter.process(x)
+                with gpu:
+                    y = converter.process(x)
             took = time.perf_counter() - started
+            if speech:
+                y = speech.mix(y)
             queued = pipes.queued()
             if queued == 0:
                 lead, calm = min(LEAD_MAX, lead + LEAD_STEP), 0

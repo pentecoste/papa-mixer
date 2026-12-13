@@ -182,7 +182,17 @@ libraries). Silent input is not converted.
 
 In a plugin's panel, **Say**: type, press Enter, and the text is spoken into
 the plugin, so it goes through its effects like a voice from a microphone,
-voice conversion included (type, and bangla says it on Discord). Sentences
+voice conversion included (type, and bangla says it on Discord).
+
+With voice conversion, what is said does not go through it block by block
+as a microphone does: each sentence is there whole before it is said, so it
+is converted whole, as RVC's WebUI converts a file, and then mixed into what
+the voice conversion plays (the effects after it still apply; the ones
+before it are for the microphone and are left out). Every word has the whole
+sentence around it and there are no blocks to join or to wait for: it
+sounds much better, and a sentence of a few seconds is converted in about a
+tenth of a second on an RTX 4060 Laptop. In bypass, or while the voice is
+still loading, it goes into the plugin as before. Sentences
 typed while it speaks wait their turn; Stop cuts it short; Up and Down bring
 back what was said. Each plugin keeps its voice and speed.
 

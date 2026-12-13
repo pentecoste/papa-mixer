@@ -117,6 +117,7 @@ def build(plugin: Plugin, ir_dir: Path = paths.IR_DIR) -> Generated:
             "nodes": {side: voice_node_props(plugin, side) for side in ("in", "out")},
             "bypass": plugin.bypass,
             "status": str(paths.voice_status(plugin.id)),
+            "speech": str(paths.voice_speech(plugin.id)),
             "rate": 48000,
         })
     return Generated(text, structure, controls, files, skipped, voice)

@@ -4,6 +4,11 @@ the buffering of its realtime_gui.py (Converter), without the GUI.
 Each block is converted with two seconds of what came before it as context
 (the speech features and the pitch need it), and joined to the last one where
 the two line up best (SOLA), with a short crossfade.
+
+Text to speech does not need any of that: its sentences are there whole
+before they are said, so they are converted whole (Voice.infer_whole,
+Converter.convert_whole), as RVC's WebUI converts a file: better, and in a
+fraction of the time the sentence lasts.
 """
 
 from __future__ import annotations
@@ -112,6 +117,43 @@ class Voice:
                 audio = self.resamplers[upp](audio[:, : return_length * upp])
             return audio.squeeze()
 
+    def infer_whole(self, wav16: torch.Tensor, pitch_shift: float, formant_shift: float,
+                    index_rate: float) -> torch.Tensor:
+        """The converted audio (at the voice's rate) of all of wav16 at once: what RVC's WebUI does
+        with a file. For speech that is there whole before it is said (text to speech): every
+        word has all the sentence around it, and there are no blocks to join."""
+        with torch.no_grad():
+            feats = self.hubert((wav16.half() if self.half else wav16.float()).view(1, -1), self.info["version"])
+            feats = torch.cat((feats, feats[:, -1:, :]), 1)
+            if self.index is not None and index_rate:
+                npy = feats[0].cpu().numpy().astype("float32")
+                score, ix = self.index.search(npy, k=8)
+                if (ix >= 0).all():
+                    weight = np.square(1 / np.maximum(score, 1e-8))
+                    weight /= weight.sum(axis=1, keepdims=True)
+                    npy = np.sum(self.big_npy[ix] * np.expand_dims(weight, axis=2), axis=1)
+                    found = torch.from_numpy(npy.astype("float16" if self.half else "float32")).to(self.device)
+                    feats[0] = found * index_rate + (1 - index_rate) * feats[0]
+            length = wav16.shape[0] // 160
+            factor = 2 ** (formant_shift / 12)
+            pitch = pitchf = None
+            if self.info["f0"]:
+                coarse, hz = self.pitch(wav16, pitch_shift - formant_shift)
+                length = min(length, coarse.shape[0])
+            length2 = int(np.ceil(length * factor))
+            if self.info["f0"]:
+                pitch, pitchf = coarse[None, :length], hz[None, :length] * length2 / length
+            feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)[:, :length, :]
+            lengths = torch.LongTensor([length]).to(self.device)
+            sid = torch.LongTensor([0]).to(self.device)
+            audio = self.net_g.infer(feats, lengths, pitch, pitchf, sid, 0, length, length2).squeeze(1).float()
+            upp = int(np.floor(factor * self.rate // 100))
+            if upp != self.rate // 100:
+                if upp not in self.resamplers:
+                    self.resamplers[upp] = dsp.Resample(upp, self.rate // 100).to(self.device)
+                audio = self.resamplers[upp](audio[:, : length * upp])
+            return audio.squeeze()
+
 
 class Converter:
     """The realtime stream through a Voice: input buffers, resampling, loudness, SOLA."""
@@ -125,6 +167,7 @@ class Converter:
         self.index = settings["index"] if settings["index"] and Path(settings["index"]).is_file() else ""
         self.voice = Voice(model, self.index, self.device, cuda, assets, previous.voice if previous else None)
         self.settings = {}
+        self.to16k: dict[int, dsp.Resample] = {}  # for whole sentences (convert_whole), by their rate
         self.configure(settings)
         # The first block is slow (CUDA starts up): not while someone talks.
         self.process(np.zeros(self.block, np.float32))
@@ -168,6 +211,25 @@ class Converter:
         self.fade_out = 1 - self.fade_in
         self.resampler = dsp.Resample(rate, 16000).to(dev)
         self.resampler2 = dsp.Resample(self.voice.rate, rate).to(dev) if self.voice.rate != rate else None
+
+    def convert_whole(self, samples: np.ndarray, rate: int) -> np.ndarray:
+        """A whole sentence (mono, at `rate`) converted at once, at the stream's rate and with its
+        peak where it was. Leaves the stream's buffers alone: it can run between its blocks."""
+        s, dev = self.settings, self.device
+        with torch.no_grad():
+            if rate not in self.to16k:
+                self.to16k[rate] = dsp.Resample(rate, 16000).to(dev)
+            x = torch.from_numpy(np.ascontiguousarray(samples, np.float32)).to(dev)
+            pad = torch.zeros(1600, device=dev)  # 100 ms each side: the first and last words get context
+            wav16 = torch.cat([pad, self.to16k[rate](x[None]).squeeze(0), pad])
+            audio = self.voice.infer_whole(wav16, s["pitch"], s["formant"], s["index_rate"])
+            if self.resampler2 is not None:
+                audio = self.resampler2(audio[None]).squeeze(0)
+            y = audio.cpu().numpy().astype(np.float32)
+        peak_in, peak_out = float(np.abs(samples).max(initial=0)), float(np.abs(y).max(initial=0))
+        if peak_out > 0:
+            y *= peak_in / peak_out
+        return y
 
     def skip(self, indata: np.ndarray) -> np.ndarray:
         """A silent block: keep it as context, convert nothing."""

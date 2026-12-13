@@ -434,9 +434,23 @@ class SpeechTest(unittest.IsolatedAsyncioTestCase):
         engine.speech.say = mock.AsyncMock()
         with mock.patch.object(tts, "ready", return_value=True):
             await engine.cmd_say({"plugin": "v", "text": "  Ciao  "})
-        engine.speech.say.assert_called_once_with("v", "papa.v", "Ciao", tts.DEFAULT, 1.5)
+        engine.speech.say.assert_called_once_with("v", "papa.v", "Ciao", tts.DEFAULT, 1.5, "")
         with mock.patch.object(tts, "ready", return_value=False), self.assertRaises(CommandError):
             await engine.cmd_say({"plugin": "v", "text": "Ciao"})
+
+    async def test_with_voice_conversion_the_sentences_go_to_its_worker(self):
+        plugin = Plugin("v", "Voice", chain=[Fx("rvc", {"model": "/voices/x.pth"})])
+        engine = Engine(scratch_config(plugin))
+        engine.speech.say = mock.AsyncMock()
+        with mock.patch.object(tts, "ready", return_value=True), \
+                mock.patch("papa_mixer.effects.voice.voice.ready", return_value=Path("/python")):
+            await engine.cmd_say({"plugin": "v", "text": "Ciao"})
+            self.assertEqual(engine.speech.say.call_args.args[-1], str(paths.voice_speech("v")))
+            plugin.bypass = True  # the dry audio goes around the worker: so does what is said
+            await engine.cmd_say({"plugin": "v", "text": "Ciao"})
+            self.assertEqual(engine.speech.say.call_args.args[-1], "")
+        with mock.patch("papa_mixer.effects.voice.voice.ready", return_value=Path("/python")):
+            self.assertEqual(confgen.build(plugin).voice["speech"], str(paths.voice_speech("v")))
 
 
 class CharacterTest(unittest.TestCase):

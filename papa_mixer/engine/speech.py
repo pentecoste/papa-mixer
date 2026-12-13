@@ -26,8 +26,10 @@ class Speech:
         self.idle_timer: asyncio.TimerHandle | None = None
         self.busy: set[str] = set()
 
-    async def say(self, plugin_id: str, target: str, text: str, voice: str, speed: float) -> None:
-        await self._send({"say": text, "plugin": plugin_id, "target": target, "voice": voice, "speed": speed})
+    async def say(self, plugin_id: str, target: str, text: str, voice: str, speed: float, via: str = "") -> None:
+        """via: the voice conversion worker's socket, to send the sentences there whole (see tts.worker)."""
+        await self._send({"say": text, "plugin": plugin_id, "target": target, "voice": voice, "speed": speed,
+                          "via": via})
 
     async def stop(self, plugin_id: str) -> None:
         if self._running():

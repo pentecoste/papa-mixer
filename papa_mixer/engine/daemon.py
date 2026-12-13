@@ -223,7 +223,7 @@ class Engine:
             _, state = await tools.systemctl("is-active", unit)
             if state.strip() not in ("inactive", "unknown", ""):
                 await tools.systemctl("stop", unit)
-            for path in (paths.voice_conf(plugin.id), paths.voice_status(plugin.id)):
+            for path in (paths.voice_conf(plugin.id), paths.voice_status(plugin.id), paths.voice_speech(plugin.id)):
                 path.unlink(missing_ok=True)
             return
         paths.RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -240,7 +240,8 @@ class Engine:
         self.restart_due.discard(plugin_id)
         await tools.systemctl("stop", paths.PLUGIN_UNIT.format(plugin_id))
         await tools.systemctl("stop", paths.VOICE_UNIT.format(plugin_id))
-        for path in (paths.plugin_conf(plugin_id), paths.voice_conf(plugin_id), paths.voice_status(plugin_id)):
+        for path in (paths.plugin_conf(plugin_id), paths.voice_conf(plugin_id), paths.voice_status(plugin_id),
+                     paths.voice_speech(plugin_id)):
             path.unlink(missing_ok=True)
         for node in self.lasting_nodes(plugin_id):
             await tools.destroy(node.id)
@@ -864,7 +865,11 @@ class Engine:
             return None
         if not tts.ready():
             raise CommandError("Text to speech is not installed: run Papa Mixer's install.sh again.")
-        await self.speech.say(plugin.id, plugin.in_node, text, plugin.tts_voice or tts.DEFAULT, plugin.tts_speed)
+        # Through voice conversion, the sentences go to its worker whole (better than block by block);
+        # in bypass, or if it cannot take them, into the plugin like a voice from a microphone.
+        via = str(paths.voice_speech(plugin.id)) if confgen.has_voice(plugin) and not plugin.bypass else ""
+        await self.speech.say(plugin.id, plugin.in_node, text, plugin.tts_voice or tts.DEFAULT, plugin.tts_speed,
+                              via)
         return None
 
     async def cmd_say_stop(self, args):
