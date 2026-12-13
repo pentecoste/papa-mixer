@@ -3,6 +3,7 @@
 #
 #   ./install.sh               install or update (running plugins are not interrupted)
 #   ./install.sh --no-voice    the same, without setting up voice conversion (about 5 GB)
+#   ./install.sh --no-tts      the same, without setting up text to speech (about 260 MB)
 #   ./install.sh --uninstall   remove the program, keep your plugins, settings and voice models
 #   ./install.sh --purge       remove the program, your plugins, settings and voice models
 set -eu
@@ -17,7 +18,7 @@ ICONS="$PREFIX/share/icons/hicolor/scalable/apps"
 FONTS="$PREFIX/share/fonts/papa-mixer"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/papa-mixer"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/papa-mixer"
-DATA="${XDG_DATA_HOME:-$HOME/.local/share}/papa-mixer"  # voice conversion's runtime, and voice models
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/papa-mixer"  # the runtimes, voice models, Piper's voices
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/papa-mixer"
 
 say() { printf '%s\n' "$*"; }
@@ -33,7 +34,7 @@ for o in json.load(sys.stdin):
         print(o["id"])' | while read -r id; do pw-cli destroy "$id" >/dev/null 2>&1 || true; done
     rm -f "$UNITS/papa-mixer.service" "$UNITS/papa-mixer-plugin@.service" "$UNITS/papa-mixer-voice@.service"
     systemctl --user daemon-reload
-    rm -rf "$LIB/papa_mixer" "$DATA/voice-runtime" "$CACHE" "$FONTS"
+    rm -rf "$LIB/papa_mixer" "$DATA/voice-runtime" "$DATA/tts-runtime" "$CACHE" "$FONTS"
     rmdir "$LIB" "$DATA" 2>/dev/null || true
     rm -f "$BIN/papa-mixer" "$BIN/papa-mixerd" "$BIN/papa-ctl" "$BIN/papa-mixer-voice" "$APPS/papa-mixer.desktop" \
         "$ICONS/papa-mixer.svg"
@@ -41,21 +42,24 @@ for o in json.load(sys.stdin):
 }
 
 voice=yes
-case "${1:-}" in
-    --uninstall)
-        uninstall
-        say "Your plugins and settings are still in $CONFIG."
-        [ -d "$DATA/voices" ] && say "Your voice models are still in $DATA/voices."
-        exit 0 ;;
-    --purge)
-        uninstall
-        rm -rf "$CONFIG" "$STATE" "$DATA"
-        say "Plugins, settings and voice models removed too."
-        exit 0 ;;
-    --no-voice) voice=no ;;
-    "") ;;
-    *) say "usage: $0 [--no-voice | --uninstall | --purge]"; exit 2 ;;
-esac
+tts=yes
+for arg in "$@"; do
+    case "$arg" in
+        --uninstall)
+            uninstall
+            say "Your plugins and settings are still in $CONFIG."
+            [ -d "$DATA/voices" ] && say "Your voice models are still in $DATA/voices."
+            exit 0 ;;
+        --purge)
+            uninstall
+            rm -rf "$CONFIG" "$STATE" "$DATA"
+            say "Plugins, settings and voice models removed too."
+            exit 0 ;;
+        --no-voice) voice=no ;;
+        --no-tts) tts=no ;;
+        *) say "usage: $0 [--no-voice] [--no-tts] | --uninstall | --purge"; exit 2 ;;
+    esac
+done
 
 missing=""
 for tool in python3 pipewire pw-dump pw-link pw-cli pw-metadata pw-record wpctl systemctl; do
@@ -114,6 +118,12 @@ if [ "$voice" = yes ]; then
         || say "Everything else is installed. To try voice conversion again: ./install.sh"
 fi
 
+# Text to speech: Piper in a small Python of its own, and two Italian voices.
+if [ "$tts" = yes ]; then
+    (cd "$LIB" && python3 -m papa_mixer.tts.install) \
+        || say "Everything else is installed. To try text to speech again: ./install.sh"
+fi
+
 systemctl --user daemon-reload
 # Voice conversion that is running goes on with the new code (a few seconds of silence).
 systemctl --user try-restart 'papa-mixer-voice@*.service' 2>/dev/null || true
@@ -124,5 +134,5 @@ systemctl --user restart papa-mixer.service
 say "Papa Mixer installed."
 say "  app:     papa-mixer (also in the launcher)"
 say "  engine:  systemctl --user status papa-mixer"
-say "  control: papa-ctl list | bypass NAME | preset NAME PRESET | volume NAME in|out PERCENT"
+say "  control: papa-ctl list | bypass NAME | preset NAME PRESET | volume NAME in|out PERCENT | say NAME TEXT | voice next|previous|off"
 case ":$PATH:" in *":$BIN:"*) ;; *) say "Note: $BIN is not in your PATH." ;; esac

@@ -11,12 +11,14 @@ It watches the live PipeWire graph and, whenever something changes:
 - links each plugin, port by port, to what it takes from and sends to, as
   soon as both ends exist (and keeps waiting while one is missing). It only
   ever adds links: whatever else is connected stays as it is (unless the
-  user asks, once, to disconnect something from everything else:
-  cmd_isolate);
+  user asks to disconnect something from everything but the plugins: cmd_isolate,
+  which also keeps the session manager from linking it back, keep_away);
 - adopts connections made elsewhere (qpwgraph, pavucontrol) so they survive
   a reboot, and forgets the ones removed elsewhere;
 - breaks any feedback loop that goes through a plugin;
-- remembers volumes changed from other apps.
+- remembers volumes changed from other apps;
+- says typed text into a plugin (text to speech, see speech.py);
+- switches a plugin's voice from key bindings (cmd_voice_step).
 """
 
 from __future__ import annotations
@@ -27,13 +29,14 @@ import logging
 import signal
 import time
 
-from .. import effects, paths
+from .. import effects, paths, tts
 from ..config import Config, Endpoint, Fx, Plugin, write_atomic
 from ..pipewire import tools
-from ..pipewire.graph import Graph, Link, Node, View, metadata_monitor, monitor
+from ..pipewire.graph import LINK, Graph, Link, Node, View, metadata_monitor, monitor
 from . import confgen
 from .ipc import CommandError, Server
 from .routing import Topology, config_edges, live_edges, map_ports, node_key
+from .speech import Speech
 
 log = logging.getLogger("papa-mixer")
 
@@ -41,6 +44,7 @@ SETTLE = 0.5          # seconds before judging a link made by someone else
 START_TIMEOUT = 6.0   # seconds for a plugin to show up after (re)starting
 VOICE_TIMEOUT = 30.0  # seconds for the voice worker to say anything
 RESTART_GAP = 1.5     # seconds between two rebuilds of the same plugin's effects
+BORN = 1.0            # seconds a new stream's target counts as the one it came with
 
 
 def now() -> float:
@@ -78,6 +82,7 @@ class Engine:
         # PipeWire reuses ids, so links are told apart by id and ports together.
         # link id -> (port pair, first seen, lingers): the links standing for a connection
         self.owned: dict[int, tuple[tuple[int, int], float, bool]] = {}
+        self.last_graph: dict | None = None  # the graph the app was last told about
         self.pending: dict[tuple[int, int], float] = {}  # port pairs being linked
         self.failures: dict[tuple[int, int], int] = {}
         self.vanished: dict[tuple[int, int], float] = {}  # our links that disappeared
@@ -85,6 +90,11 @@ class Engine:
         self.judged: set[tuple[int, int, int]] = set()      # foreign links already decided
         self.volume_hold: dict[int, float] = {}      # node id -> ignore volume echoes until
         self.timers: dict[str, asyncio.TimerHandle] = {}
+        self.speech = Speech(self.on_speech)
+        self.speaking: dict[str, str] = {}           # plugin id -> downloading | speaking (text to speech)
+        self.hurry = False                           # reconcile without waiting for the burst to settle
+        # (stream id, serial) -> (first seen, the target it came with): what moving it later changes
+        self.born: dict[tuple[int, str], tuple[float, object]] = {}
 
     # ----------------------------------------------------------------- running
 
@@ -101,6 +111,7 @@ class Engine:
         await stop.wait()
         for t in tasks:
             t.cancel()
+        await self.speech.close()
         self.config.save()
         log.info("stopped; plugins keep running")
 
@@ -110,6 +121,11 @@ class Engine:
             async for batch in monitor():
                 self.graph.apply(batch)
                 self.ready = True
+                # Links to keep away go before any sound gets through: they show up while still
+                # negotiating, and the stream is linked to its plugin right after.
+                if any(o.get("type") == LINK and o.get("info") for o in batch) and self.keeping_away():
+                    if await self.keep_away(View.of(self.graph)):
+                        self.hurry = True
                 self.dirty.set()
             log.warning("lost the PipeWire graph, reconnecting")
             self.ready = False
@@ -131,7 +147,9 @@ class Engine:
     async def reconcile_loop(self) -> None:
         while True:
             await self.dirty.wait()
-            await asyncio.sleep(0.05)  # let a burst of changes settle
+            if not self.hurry:
+                await asyncio.sleep(0.05)  # let a burst of changes settle
+            self.hurry = False
             self.dirty.clear()
             if not self.ready:
                 continue
@@ -253,6 +271,7 @@ class Engine:
         await self.make_sockets(view, t)
         await self.track_plugins(view, t)
         self.track_volumes(view, t)
+        await self.keep_away(view)
         existing = {(l.out_port, l.in_port): l for l in view.links}
         self.track_removals(view, self.desired(view), existing, t)
         desired = self.desired(view)  # again: removals may have changed the configuration
@@ -261,6 +280,12 @@ class Engine:
         await self.drop_unwanted(desired, existing)
         await self.adopt(view, desired, t)
         await self.break_cycles(view, desired)
+        # The app is told about the audio as it is, not only about what it asked for:
+        # a link going away a moment after a disconnect, an app starting, a device unplugged.
+        graph = self.graph_state(view)
+        if graph != self.last_graph:
+            self.last_graph = graph
+            self.changed()
 
     async def make_sockets(self, view: View, t: float) -> None:
         """Make the sockets and the apps nodes of each plugin, if missing."""
@@ -538,6 +563,61 @@ class Engine:
             return plugin_id, "out", Endpoint("node", b.name, b.description)
         return None
 
+    def keeping_away(self) -> bool:
+        return any(ep.away for p in self.config.plugins for d in ("in", "out") for ep in p.endpoints(d))
+
+    async def keep_away(self, view: View) -> bool:
+        """Remove the links the session manager makes between an endpoint and what it was
+        disconnected from (Endpoint.away): new streams of an app go where they ask to.
+        A link made there by hand, or a stream moved there in pavucontrol, means the user
+        wants it again: then it is no longer kept away. Returns whether it removed any."""
+        self.note_births(view)
+        removed = False
+        for p in self.config.plugins:
+            for direction in ("in", "out"):
+                for ep in p.endpoints(direction):
+                    if not ep.away:
+                        continue
+                    for node in endpoint_nodes(view, ep):
+                        for l in view.links:
+                            if (l.out_node if direction == "in" else l.in_node) != node.id:
+                                continue
+                            far = view.nodes.get(l.in_node if direction == "in" else l.out_node)
+                            if not far or far.is_papa or node_key(far) not in ep.away:
+                                continue
+                            if l.lingers or self.moved(view, node, far) or self.moved(view, far, node):
+                                ep.away.remove(node_key(far))
+                                self.save()
+                                self.notice(f"{ep.label or ep.name} was connected to {self.describe(far)} again: "
+                                            "it can stay.")
+                                continue
+                            if await tools.unlink(l.id):
+                                removed = True
+                                log.info("kept %s away from %s", ep.label or ep.name, self.describe(far))
+        return removed
+
+    def note_births(self, view: View) -> None:
+        """Remember the target each stream came with. The session manager gives a new
+        stream the one it remembers for the app, in the metadata too, a moment after
+        the stream shows up: that is not the user moving it."""
+        t, live = now(), set()
+        for n in view.nodes.values():
+            if n.is_stream:
+                tag = (n.id, str(n.props.get("object.serial", "")))
+                live.add(tag)
+                first, _ = self.born.setdefault(tag, (t, None))
+                if t - first < BORN:
+                    self.born[tag] = (first, view.targets.get(n.id))
+        for tag in [tag for tag in self.born if tag not in live]:
+            del self.born[tag]
+
+    def moved(self, view: View, stream: Node, dest: Node) -> bool:
+        """Whether a stream was moved to dest after it appeared (pavucontrol)."""
+        if not stream.is_stream or view.target_of(stream) != dest.name:
+            return False
+        born = self.born.get((stream.id, str(stream.props.get("object.serial", ""))))
+        return stream.id in view.targets and (born is None or view.targets[stream.id] != born[1])
+
     async def break_cycles(self, view: View, desired) -> None:
         plugin_keys = {k for p in self.config.plugins for k in (p.in_node, p.out_node)}
         cycle = self.topology(view).find_cycle(plugin_keys)
@@ -602,14 +682,16 @@ class Engine:
             d["status_text"] = self.status_text.get(p.id, "")
             d["summary"] = effects.chain_summary(p.chain)
             d["node_ids"] = list(self.node_ids.get(p.id, (None, None)))
+            d["speech"] = self.speaking.get(p.id, "idle")
             plugins.append(d)
-        presets = {name: [fx.to_dict() for fx in chain] for name, chain in effects.builtin_presets().items()}
-        presets.update({name: [fx.to_dict() for fx in chain] for name, chain in self.config.presets.items()})
+        presets = {name: [fx.to_dict() for fx in chain] for name, chain in self.presets().items()}
         return {
             "ready": self.ready,
             "plugins": plugins,
             "presets": presets,
             "user_presets": list(self.config.presets),
+            "voice_keys": self.config.voice_keys.to_dict(),
+            "tts": {"ready": tts.ready(), "voices": tts.voices(), "default": tts.DEFAULT},
             "graph": self.graph_state(view) if view else {"nodes": [], "edges": []},
         }
 
@@ -669,6 +751,9 @@ class Engine:
 
     # ---------------------------------------------------------------- commands
 
+    def presets(self) -> dict[str, list[Fx]]:
+        return {**effects.builtin_presets(), **self.config.presets}
+
     def need(self, args: dict) -> Plugin:
         plugin = self.config.plugin(args.get("plugin", ""))
         if not plugin:
@@ -717,6 +802,10 @@ class Engine:
             if out_node:
                 self.volume_hold[out_node.id] = now() + 1.5
                 await tools.set_mute(out_node.id, plugin.mute)
+        if "tts_voice" in args:
+            plugin.tts_voice = str(args["tts_voice"])
+        if "tts_speed" in args:
+            plugin.tts_speed = max(0.5, min(2.0, float(args["tts_speed"])))
         if "name" in args and args["name"].strip() and args["name"].strip() != plugin.name:
             plugin.name = args["name"].strip()
             # The device names change: re-make the sockets, but only once typing has stopped.
@@ -767,30 +856,46 @@ class Engine:
         self.dirty.set()
         return None
 
+    async def cmd_say(self, args):
+        """Say a text into the plugin, with its voice: it goes through its effects like a voice."""
+        plugin = self.need(args)
+        text = str(args.get("text", "")).strip()
+        if not text:
+            return None
+        if not tts.ready():
+            raise CommandError("Text to speech is not installed: run Papa Mixer's install.sh again.")
+        await self.speech.say(plugin.id, plugin.in_node, text, plugin.tts_voice or tts.DEFAULT, plugin.tts_speed)
+        return None
+
+    async def cmd_say_stop(self, args):
+        await self.speech.stop(self.need(args).id)
+        return None
+
+    def on_speech(self, plugin_id: str, state: str, message: str) -> None:
+        if state in ("idle", "error"):
+            self.speaking.pop(plugin_id, None)
+        else:
+            self.speaking[plugin_id] = state
+        if state == "error":
+            self.notice(f"Text to speech: {message}")
+        self.changed()
+
     async def cmd_isolate(self, args):
-        """Disconnect an endpoint from everything but this plugin, now, once.
+        """Disconnect an endpoint from everything but the plugins, now.
 
         What the plugin takes from is unlinked from everything else it plays
-        into; what it sends to, from everything else that plays into it. It
-        also leaves the other plugins (in the same direction: the engine then
-        drops those links itself). Level meters stay. Nothing is watched
-        afterwards: whatever gets connected later, by hand or by an app
-        starting again, stays. Returns what to put back for an undo."""
+        into; what it sends to, from everything else that plays into it. The
+        other plugins connected to it stay, and so do level meters. Nothing is watched
+        afterwards but the links the session manager makes again to the same
+        places (an app's new streams): keep_away removes those. Whatever gets
+        connected there by hand stays. With "keys", only from those nodes.
+        Returns what to put back for an undo."""
         plugin = self.need(args)
-        direction, key = args.get("direction"), args.get("key")
+        direction, key, only = args.get("direction"), args.get("key"), args.get("keys")
         ep = next((e for e in plugin.endpoints(direction) if e.key == key), None)
         if not ep:
             raise CommandError("That connection no longer exists.")
-        left = []
-        for other in self.config.plugins:
-            eps = other.endpoints(direction)
-            if other is not plugin and any(e.key == key for e in eps):
-                eps[:] = [e for e in eps if e.key != key]
-                left.append(other.id)
-        if left:
-            self.save()
-            self.dirty.set()
-        pairs, away = [], []
+        pairs, away, kept = [], [], []
         view = self.view
         for node in endpoint_nodes(view, ep) if view else ():
             for l in view.links:
@@ -798,29 +903,61 @@ class Engine:
                     continue
                 far = view.nodes.get(l.in_node if direction == "in" else l.out_node)
                 if not far or far.is_papa or far.is_peak_meter:
-                    continue  # this plugin (or another: see above), level meters
+                    continue  # the plugins (this one and the others), level meters
+                if only is not None and node_key(far) not in only:
+                    continue
                 log.info("disconnecting %s -> %s", *((ep.label or ep.name, self.describe(far)) if direction == "in"
                                                      else (self.describe(far), ep.label or ep.name)))
                 if await tools.unlink(l.id):
                     pairs.append([l.out_port, l.in_port])
                     if self.describe(far) not in away:
                         away.append(self.describe(far))
-        return {"pairs": pairs, "plugins": left, "endpoint": ep.to_dict(), "from": away}
+                    if node_key(far) not in ep.away and node_key(far) not in kept:
+                        kept.append(node_key(far))
+        if kept:
+            ep.away += kept
+            self.save()
+        return {"pairs": pairs, "plugin": plugin.id, "endpoint": ep.to_dict(), "from": away, "away": kept}
 
     async def cmd_reconnect(self, args):
-        """Undo cmd_isolate: the links it removed (while their ports are there) and the plugins it left."""
-        direction = args.get("direction")
+        """Undo cmd_isolate: the links it removed (while their ports are there)."""
         endpoint = Endpoint.from_dict(args["endpoint"])
-        for pid in args.get("plugins", []):
-            other = self.config.plugin(pid)
-            if other and not any(e.key == endpoint.key for e in other.endpoints(direction)):
-                other.endpoints(direction).append(endpoint)
-                self.save()
-                self.dirty.set()
+        self.allow(args.get("plugin"), args.get("direction"), endpoint.key, args.get("away", []))
         linked = {(l.out_port, l.in_port) for l in self.view.links} if self.view else set()
         for out_port, in_port in args.get("pairs", []):
             if (out_port, in_port) not in linked:
                 await tools.link(out_port, in_port)
+        return None
+
+    def allow(self, plugin_id, direction: str, key: str, away: list[str]) -> Endpoint | None:
+        """Stop keeping an endpoint away from these nodes."""
+        plugin = self.config.plugin(plugin_id) if plugin_id else None
+        ep = next((e for e in plugin.endpoints(direction) if e.key == key), None) if plugin else None
+        if ep and any(k in ep.away for k in away):
+            ep.away = [k for k in ep.away if k not in away]
+            self.save()
+        return ep
+
+    async def cmd_allow(self, args):
+        """Let an endpoint be connected again to what it was disconnected from, and connect
+        what plays (or records) now there again: by hand, as it was before. With "keys",
+        only to those."""
+        plugin = self.need(args)
+        direction, key, only = args.get("direction"), args.get("key"), args.get("keys")
+        ep = next((e for e in plugin.endpoints(direction) if e.key == key), None)
+        if not ep:
+            raise CommandError("That connection no longer exists.")
+        away = [k for k in ep.away if only is None or k in only]
+        self.allow(plugin.id, direction, key, away)
+        view = self.view
+        for node in endpoint_nodes(view, ep) if view else ():
+            for far in view.nodes.values():
+                if node_key(far) not in away:
+                    continue
+                a, b = (node, far) if direction == "in" else (far, node)
+                if not view.linked(a.id, b.id):
+                    for o, i in map_ports(view.ports_of(a.id, "out"), view.ports_of(b.id, "in")):
+                        await tools.link(o.id, i.id)
         return None
 
     async def cmd_disconnect(self, args):
@@ -841,7 +978,10 @@ class Engine:
             other.inputs = [ep for ep in other.inputs if ep.name not in (plugin.in_node, plugin.out_node)]
             other.outputs = [ep for ep in other.outputs if ep.name not in (plugin.in_node, plugin.out_node)]
         self.config.plugins.remove(plugin)
+        if self.config.voice_keys.plugin == plugin.id:
+            self.config.voice_keys.plugin = ""
         self.config.save()
+        await self.speech.stop(plugin.id)
         await self.stop_plugin(plugin.id)
         self.changed()
         return None
@@ -881,6 +1021,37 @@ class Engine:
     async def cmd_restart(self, args):
         await self.apply_plugin(self.need(args), force=True)
         return None
+
+    async def cmd_voice_keys(self, args):
+        """Choose the plugin the voice keys switch ("" for none) and the voices they go through."""
+        keys = self.config.voice_keys
+        if "plugin" in args:
+            if args["plugin"]:
+                self.need(args)
+            keys.plugin = args["plugin"] or ""
+        if "voices" in args:
+            keys.voices = [str(v) for v in dict.fromkeys(args["voices"])]
+        self.save()
+        return None
+
+    async def cmd_voice_step(self, args):
+        """The next voice (step 1) or the one before (-1) on the plugin of the voice keys, with
+        its effects on. Returns the plugin's name and the voice's, to show."""
+        keys = self.config.voice_keys
+        plugin = self.config.plugin(keys.plugin)
+        if not plugin:
+            raise CommandError("No plugin for the voice keys: choose one in Papa Mixer (a plugin's VOICE KEYS).")
+        presets = self.presets()
+        voices = [v for v in keys.voices if v in presets]
+        if not voices:
+            raise CommandError(f"No voices to go through on {plugin.name}: add them in Papa Mixer (VOICE KEYS).")
+        step = 1 if int(args.get("step", 1)) >= 0 else -1
+        at = voices.index(keys.at) if keys.at in voices else (-1 if step > 0 else 0)
+        keys.at = voices[(at + step) % len(voices)]
+        if plugin.bypass:
+            await self.cmd_update({"plugin": plugin.id, "bypass": False})
+        await self.cmd_set_chain({"plugin": plugin.id, "chain": [fx.to_dict() for fx in presets[keys.at]]})
+        return {"plugin": plugin.name, "voice": keys.at}
 
     async def cmd_preset_save(self, args):
         name = (args.get("name") or "").strip()

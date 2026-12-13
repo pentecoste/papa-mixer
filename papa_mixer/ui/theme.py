@@ -42,6 +42,12 @@ button.btn.primary:hover { background: shade($accent, 1.05); }
 button.btn.danger { color: $danger; }
 button.btn.danger-solid { background: $danger; border-color: $danger; color: $card; font-weight: 600; }
 button.btn:checked { border-color: $accent; background: $accent_soft; font-weight: 600; }
+.tabs { margin-right: 8px; }
+.tabs button.tab { border-radius: 0; padding: 5px 14px; }
+.tabs button.tab:first-child { border-radius: 8px 0 0 8px; border-right-width: 0; }
+.tabs button.tab:last-child { border-radius: 0 8px 8px 0; }
+.tabs button.tab:checked { border-right-width: 1px; }
+.tabs button.tab:first-child:checked + button.tab { border-left-width: 0; }
 button.icon-btn { min-width: 32px; min-height: 32px; padding: 0; border-radius: 8px; background: none;
   border: none; box-shadow: none; color: $muted; }
 button.icon-btn:hover { background: $chip; color: $fg; }
@@ -90,6 +96,7 @@ switch image { color: transparent; }
 flowbox.chips flowboxchild { padding: 0; background: none; border: none; outline: none; }
 .chip { background: $chip; border: 1px solid $line; border-radius: 99px; padding: 2px 3px 2px 9px; font-size: 13px; }
 .chip.wait { background: none; border-style: dashed; color: $muted; }
+.chip.current { background: $accent_soft; border-color: $accent; }
 .chip .note { color: $faint; font-size: 12px; }
 .chip-icon { color: $muted; }
 button.chip-x { min-width: 20px; min-height: 20px; padding: 0; border-radius: 99px; background: none;

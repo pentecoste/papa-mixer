@@ -25,24 +25,33 @@ class Endpoint:
 
     Every connection is one more link, like one drawn in qpwgraph: an app
     keeps playing (or recording) wherever it already does, and nothing else
-    is unlinked or moved (unless the user asks, once: see Engine.cmd_isolate).
+    is unlinked or moved (unless the user asks: see Engine.cmd_isolate).
+
+    away: for an app, the nodes (node keys) it was disconnected from with
+    "Disconnect from everything else". Apps make new streams (Soundrio one
+    for every sound) that the session manager links where they ask to go:
+    those links, to these nodes, are removed as they appear.
     """
 
     kind: str
     name: str
     label: str = ""
+    away: list[str] = field(default_factory=list, compare=False)
 
     @property
     def key(self) -> str:
         return f"{self.kind}:{self.name}" if self.kind in ("app", "rec") else self.name
 
     def to_dict(self) -> dict:
-        return {self.kind: self.name, "label": self.label}
+        data = {self.kind: self.name, "label": self.label}
+        if self.away:
+            data["away"] = list(self.away)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> Endpoint:
         kind = next((k for k in ("app", "rec") if k in data), "node")
-        return cls(kind, data[kind], data.get("label", ""))
+        return cls(kind, data[kind], data.get("label", ""), list(data.get("away", [])))
 
 
 @dataclass
@@ -71,6 +80,8 @@ class Plugin:
     mute: bool = False
     volume_in: int = 100
     volume_out: int = 100
+    tts_voice: str = ""  # text to speech said into it: the voice ("" for the default), and how fast
+    tts_speed: float = 1.0
 
     @property
     def in_node(self) -> str:
@@ -91,6 +102,8 @@ class Plugin:
             "mute": self.mute,
             "volume_in": self.volume_in,
             "volume_out": self.volume_out,
+            "tts_voice": self.tts_voice,
+            "tts_speed": self.tts_speed,
             "chain": [fx.to_dict() for fx in self.chain],
             "inputs": [ep.to_dict() for ep in self.inputs],
             "outputs": [ep.to_dict() for ep in self.outputs],
@@ -108,13 +121,33 @@ class Plugin:
             mute=bool(data.get("mute", False)),
             volume_in=int(data.get("volume_in", 100)),
             volume_out=int(data.get("volume_out", 100)),
+            tts_voice=str(data.get("tts_voice", "")),
+            tts_speed=float(data.get("tts_speed", 1.0)),
         )
+
+
+@dataclass
+class VoiceKeys:
+    """The keys that switch voice (papa-ctl voice, bound in the window manager):
+    on which plugin, which presets they go through, and the one they are at."""
+
+    plugin: str = ""
+    voices: list[str] = field(default_factory=list)
+    at: str = ""
+
+    def to_dict(self) -> dict:
+        return {"plugin": self.plugin, "voices": list(self.voices), "at": self.at}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> VoiceKeys:
+        return cls(str(data.get("plugin", "")), [str(v) for v in data.get("voices", [])], str(data.get("at", "")))
 
 
 @dataclass
 class Config:
     plugins: list[Plugin] = field(default_factory=list)
     presets: dict[str, list[Fx]] = field(default_factory=dict)
+    voice_keys: VoiceKeys = field(default_factory=VoiceKeys)
     path: Path = paths.CONFIG_FILE
 
     def plugin(self, plugin_id: str) -> Plugin | None:
@@ -133,6 +166,7 @@ class Config:
             "version": 1,
             "plugins": [p.to_dict() for p in self.plugins],
             "presets": {name: [fx.to_dict() for fx in chain] for name, chain in self.presets.items()},
+            "voice_keys": self.voice_keys.to_dict(),
         }
 
     @classmethod
@@ -144,6 +178,7 @@ class Config:
         return cls(
             plugins=[Plugin.from_dict(p) for p in data.get("plugins", [])],
             presets={name: [Fx.from_dict(fx) for fx in chain] for name, chain in data.get("presets", {}).items()},
+            voice_keys=VoiceKeys.from_dict(data.get("voice_keys", {})),
             path=path,
         )
 

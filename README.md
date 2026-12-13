@@ -41,13 +41,20 @@ Apps are remembered by name, so they are found again when they restart.
 A connection can be dragged from one plugin onto another to add it there
 too.
 
-The one exception is yours to ask for, once: click a connection and choose
-**Disconnect from everything else**. What the plugin takes from is unlinked
+The one exception is yours to ask for: click a connection and its menu
+lists what else it is connected to (besides the plugins), each with ✕ to
+disconnect it, or **Disconnect from all of these**. What the plugin takes from is unlinked
 from everything else it plays into; what it sends to, from everything else
-that plays into it; it also leaves the other plugins. Level meters stay, and
-Undo puts it all back. It is done once, now: whatever you connect later
-stays, and an app that starts again is linked where it always goes (Soundrio,
-started with `PULSE_SINK=MixedOutput`, gets MixedOutput back each time).
+that plays into it. The plugins stay (this one and any other connected
+to it), so do level meters, and
+Undo puts it all back. It stays so: apps make new streams (Soundrio one for
+every sound, started with `PULSE_SINK=MixedOutput`), and the links the
+session manager gives them to those same places are removed as they appear,
+before any sound gets there (in tests, 6 sounds out of 7 sent nothing there
+and one sent 21 ms; the plugin misses the first 20-40 ms of each new
+stream). What you connect there by hand (qpwgraph) or move there
+(pavucontrol) stays, and from then on it is no longer kept away. The same
+menu lists what is kept away, each with + to let it connect there again.
 Plugins can be chained (B takes from A). Choices that would feed the audio
 back into itself are greyed out.
 
@@ -171,10 +178,56 @@ goes around it. It needs a CUDA GPU (on the CPU it is too slow to keep up);
 while running it holds about 650 MB of GPU memory and 2.5 GB of RAM (CUDA's
 libraries). Silent input is not converted.
 
+## Text to speech
+
+In a plugin's panel, **Say**: type, press Enter, and the text is spoken into
+the plugin, so it goes through its effects like a voice from a microphone,
+voice conversion included (type, and bangla says it on Discord). Sentences
+typed while it speaks wait their turn; Stop cuts it short; Up and Down bring
+back what was said. Each plugin keeps its voice and speed.
+
+It speaks with [Piper](https://github.com/OHF-Voice/piper1-gpl) (GPL),
+voices that run on the CPU: the first sentence comes out in about a second
+(the voice loads), then in a tenth of a second, much faster than real time.
+Paola and Riccardo (Italian) are installed; Serena (Italian), Lessac, Ryan
+(English, US) and Alan (English, UK) download the first time they are
+chosen; any other Piper voice (an `.onnx` with its `.onnx.json`) put in
+`~/.local/share/papa-mixer/tts-voices/` is offered too. A worker started on
+the first sentence keeps the voices loaded, and stops after ten minutes of
+silence. From a terminal or a key binding:
+
+    papa-ctl say "Voice radio" Ciao a tutti
+    rofi -dmenu -p Say | papa-ctl say "Voice radio"     # what you type in rofi
+    papa-ctl say "Voice radio" --stop
+
+## Voice keys
+
+Keys that switch voice on the fly, like a voice changer's. In the panel of
+the plugin they should switch (the one that goes to Discord, say), **Use the
+voice keys here**, then **+ Voice** for each preset to go through, built-in
+or yours (save your RVC voice as a preset to have it there too). The voice
+you are at is highlighted. The keys belong to your desktop; they run
+
+    papa-ctl voice next        # the next voice, effects on
+    papa-ctl voice previous    # the one before
+    papa-ctl voice off         # effects off, and on again
+
+and each press shows a short notification with the voice. In i3:
+
+    bindsym $mod+F1 exec --no-startup-id papa-ctl voice next
+    bindsym $mod+Shift+F1 exec --no-startup-id papa-ctl voice previous
+    bindsym $mod+F12 exec --no-startup-id papa-ctl voice off
+
+A voice whose effects are the same kinds as the one before (Male voice,
+Female voice, Baby, Helium: all a pitch shift) switches at once; otherwise
+the plugin's effects are rebuilt, with a moment of silence (a couple of
+seconds for voice conversion).
+
 ## Install
 
     ./install.sh               # install or update
-    ./install.sh --no-voice    # the same, without voice conversion
+    ./install.sh --no-voice    # the same, without voice conversion (about 5 GB)
+    ./install.sh --no-tts      # the same, without text to speech (about 260 MB)
     ./install.sh --uninstall   # remove the program, keep plugins, settings and voice models
     ./install.sh --purge       # remove everything
 
@@ -185,16 +238,32 @@ interface (Bricolage Grotesque, Instrument Sans, JetBrains Mono; OFL). It
 builds Papa Mixer's own effect plugins (see Effects). For
 voice conversion it also sets up its runtime (see above); with `uv`
 installed it uses uv's own Python for it, which system updates do not break,
-else the system's Python and pip. Running the installer again only checks it.
+else the system's Python and pip. The same for text to speech (Piper and two
+voices). Running the installer again only checks them.
 
 ## Use
 
 - `papa-mixer`: the app. In a plugin's panel, **Remove all** empties its
   chain (Undo is in the notice).
+- **Graph** (Ctrl+2): what plays into what, like qpwgraph but at the level you
+  think of it: a plugin is one box (its hidden nodes and level meters do not
+  show), an app is one box whatever streams it opens, and what is connected to
+  nothing is left out unless asked for. It is a canvas: boxes stay where you
+  drag them (saved in `graph.json`, next to `ui.json`), a new one goes next to
+  what it is connected to, and **Arrange** puts them all back in columns. The
+  wheel, a pinch or Ctrl with the touchpad zoom (Ctrl +, Ctrl −; Ctrl 0 fits
+  everything); dragging the empty canvas, or with the middle button anywhere,
+  moves it. Pointing at a box lights up where its audio comes from and goes;
+  dragging from a box's dot to another box connects them when one of the two
+  is a plugin; a double click on a plugin opens its panel. A click selects a
+  box or a line, and Delete removes it: a line made here is disconnected, a
+  plugin is deleted (after asking). The right button offers the same. Thin grey lines are the session manager's (or yours, from
+  pavucontrol or qpwgraph); dashed ones are chosen here and waiting for an app
+  or a device that is not there now.
 - `papa-ctl list`, `papa-ctl bypass "Voice radio" [on|off|toggle]`,
   `papa-ctl mute "Voice radio" [on|off|toggle]`,
   `papa-ctl preset "Voice radio" Telephone`,
-  `papa-ctl volume "Voice radio" out 80`. For example in i3:
+  `papa-ctl volume "Voice radio" out 80`, `papa-ctl say "Voice radio" Ciao`. For example in i3:
 
       bindsym $mod+Shift+v exec --no-startup-id papa-ctl bypass "Voice radio"
 
@@ -210,6 +279,7 @@ else the system's Python and pip. Running the installer again only checks it.
 | Voice conversion: settings, log | `~/.local/state/papa-mixer/plugins/<id>.voice.json`, `journalctl --user -u papa-mixer-voice@<id>` |
 | Voice models | `~/.local/share/papa-mixer/voices/` |
 | Voice conversion's runtime (Python, torch, base models), its GPU code | `~/.local/share/papa-mixer/voice-runtime/`, `~/.cache/papa-mixer/cuda/` |
+| Text to speech: its runtime (Python, Piper), its voices | `~/.local/share/papa-mixer/tts-runtime/`, `~/.local/share/papa-mixer/tts-voices/` |
 
 ## Code
 
@@ -218,6 +288,7 @@ else the system's Python and pip. Running the installer again only checks it.
       effects/           one module per family; each effect builds its piece of filter graph
       native/            Papa Mixer's own LADSPA plugins in C (pitch, chorus, bitcrusher, auto volume, limiter)
       voice/             voice conversion: models, the runtime's installer, the launcher, the worker
+      tts/               text to speech: Piper's voices, the runtime's installer, the worker
         rvc/             RVC's realtime inference, rewritten on torch alone (HuBERT, RMVPE, the synthesizer)
       pipewire/          live graph (pw-dump, pw-metadata), SPA-JSON writer, CLI tool wrappers
       engine/            confgen (plugin -> sockets and effects config), routing (cycles,

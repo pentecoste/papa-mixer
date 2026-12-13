@@ -1,4 +1,4 @@
-"""The side panel of one plugin: its name, effect chain, response, presets."""
+"""The side panel of one plugin: its name, text to say, effect chain, response, presets, voice keys."""
 
 from __future__ import annotations
 
@@ -51,6 +51,12 @@ class EffectsPanel(Gtk.ScrolledWindow):
         self.curve = None
         self.flash = None
         self.updating = False
+        self.say_entry: Gtk.Entry | None = None
+        self.say_button: Gtk.Button | None = None
+        self.say_note: Gtk.Label | None = None
+        self.said: list[str] = []  # what was said, for Up and Down
+        self.said_at: int | None = None
+        self.speed_timer = None
 
     def show_plugin(self, pid: str) -> None:
         self.pid = pid
@@ -66,8 +72,10 @@ class EffectsPanel(Gtk.ScrolledWindow):
                 self.win.close_panel()
             return
         chain = plugin["chain"]
+        tts = model.state.get("tts", {})
         structure = (self.pid, tuple(fx["type"] for fx in chain), self.adding, self.saving, self.confirming,
-                     tuple(model.state["presets"]), self.win.tech)
+                     tuple(model.state["presets"]), self.win.tech, tts.get("ready"),
+                     tuple(v for v, _ in tts.get("voices", [])), repr(model.state.get("voice_keys")))
         if structure != self.structure:
             self.structure = structure
             self.chain = copy.deepcopy(chain)
@@ -94,6 +102,10 @@ class EffectsPanel(Gtk.ScrolledWindow):
                     value.set_label(p.format(values[p.key]))
         if not self.name_entry.has_focus() and self.rename_timer is None:
             self.name_entry.set_text(plugin["name"])
+        if self.say_button:
+            state = plugin.get("speech", "idle")
+            self.say_button.set_label("Say" if state == "idle" else "Stop")
+            self.say_note.set_visible(state == "downloading")
         self.updating = False
         if self.curve:
             self.curve.set_chain(self.chain)
@@ -103,11 +115,17 @@ class EffectsPanel(Gtk.ScrolledWindow):
     def _build(self, plugin: dict, model) -> None:
         scroll = self.get_vadjustment().get_value()
         had_name_focus = getattr(self, "name_entry", None) is not None and self.name_entry.has_focus()
+        said = self.say_entry.get_text() if self.say_entry else ""
+        # (An entry's focus is on the text inside it: has_focus() is false while typing.)
+        had_say_focus = self.say_entry is not None and bool(self.say_entry.get_state_flags()
+                                                              & Gtk.StateFlags.FOCUS_WITHIN)
+        say_cursor = self.say_entry.get_position() if self.say_entry else -1
         clear(self.inner)
         self.params.clear()
         self.choices.clear()
         self.curve = None
-        GLib.idle_add(self._after_build, scroll, had_name_focus)
+        self.say_entry = self.say_button = self.say_note = None
+        GLib.idle_add(self._after_build, scroll, had_name_focus, had_say_focus and say_cursor)
 
         head = box(spacing=8)
         self.name_entry = Gtk.Entry(text=plugin["name"], hexpand=True)
@@ -124,6 +142,9 @@ class EffectsPanel(Gtk.ScrolledWindow):
         tech.set_tooltip_text("In other apps this plugin is an audio output (its input) and a microphone (its output).")
         top.append(tech)
         self.inner.append(top)
+        tts = model.state.get("tts", {})
+        if tts.get("ready"):
+            self.inner.append(self._say_section(plugin, tts, said))
 
         sec = vbox(10)
         title = box(spacing=8)
@@ -170,34 +191,7 @@ class EffectsPanel(Gtk.ScrolledWindow):
         preset_sec = vbox(10)
         preset_sec.append(label("PRESET", "sec-title"))
         row = box(spacing=8)
-        menu = Gtk.MenuButton(label="Apply a preset…", hexpand=True)
-        menu.add_css_class("btn")
-        pop = Gtk.Popover(has_arrow=False)
-        pop.add_css_class("papa")
-        presets, yours = model.state["presets"], model.state["user_presets"]
-        groups = [(title, [n for n in names if n in presets and n not in yours])
-                  for title, names in effects.PRESET_GROUPS.items()]
-        groups.append(("Yours", list(yours)))
-        groups.append(("", [n for n in presets if all(n not in names for _, names in groups)]))  # (an older engine's)
-        columns = box(spacing=4)
-        for title, names in groups:
-            if not names:
-                continue
-            column = vbox(0)
-            if title:
-                heading = label(title.upper(), "sec-title", xalign=0)
-                heading.set_margin_start(10)
-                heading.set_margin_top(4)
-                heading.set_margin_bottom(4)
-                column.append(heading)
-            for name in names:
-                item = button(name, "menu-item", on_click=lambda n=name, p=pop: (p.popdown(), self._apply_preset(n)))
-                item.get_child().set_xalign(0)
-                column.append(item)
-            columns.append(column)
-        pop.set_child(columns)
-        menu.set_popover(pop)
-        row.append(menu)
+        row.append(self._preset_menu("Apply a preset…", model, self._apply_preset, hexpand=True))
         if not self.saving:
             row.append(button("Save as preset…", on_click=lambda: self._set(saving=True)))
         preset_sec.append(row)
@@ -214,7 +208,85 @@ class EffectsPanel(Gtk.ScrolledWindow):
             GLib.idle_add(entry.grab_focus)
         self.inner.append(preset_sec)
 
+        self.inner.append(self._keys_section(model))
         self.inner.append(self._delete_section(plugin, model))
+
+    def _preset_menu(self, text: str, model, on_pick, leave_out=(), **props) -> Gtk.MenuButton:
+        """A button with the presets in columns: Sound, Voice, Yours."""
+        menu = Gtk.MenuButton(label=text or None, **props)
+        menu.add_css_class("btn")
+        pop = Gtk.Popover(has_arrow=False)
+        pop.add_css_class("papa")
+        presets, yours = model.state["presets"], model.state["user_presets"]
+        groups = [(title, [n for n in names if n in presets and n not in yours])
+                  for title, names in effects.PRESET_GROUPS.items()]
+        groups.append(("Yours", list(yours)))
+        groups.append(("", [n for n in presets if all(n not in names for _, names in groups)]))  # (an older engine's)
+        columns = box(spacing=4)
+        for title, names in groups:
+            names = [n for n in names if n not in leave_out]
+            if not names:
+                continue
+            column = vbox(0)
+            if title:
+                heading = label(title.upper(), "sec-title", xalign=0)
+                heading.set_margin_start(10)
+                heading.set_margin_top(4)
+                heading.set_margin_bottom(4)
+                column.append(heading)
+            for name in names:
+                item = button(name, "menu-item", on_click=lambda n=name, p=pop: (p.popdown(), on_pick(n)))
+                item.get_child().set_xalign(0)
+                column.append(item)
+            columns.append(column)
+        pop.set_child(columns)
+        menu.set_popover(pop)
+        return menu
+
+    def _keys_section(self, model) -> Gtk.Widget:
+        """The voice keys: which plugin they switch, and the voices they go through."""
+        keys = model.state.get("voice_keys") or {}
+        sec = vbox(10)
+        sec.append(label("VOICE KEYS", "sec-title"))
+        if keys.get("plugin") != self.pid:
+            row = box(spacing=10)
+            row.append(button("Use the voice keys here", on_click=lambda: self.win.request("voice_keys", plugin=self.pid)))
+            other = model.plugin(keys.get("plugin") or "")
+            if other:
+                row.append(label(f"Now on {other['name']}", "hint"))
+            sec.append(row)
+            return sec
+        voices = keys.get("voices", [])
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=40, min_children_per_line=1,
+                           column_spacing=6, row_spacing=6, homogeneous=False, activate_on_single_click=False)
+        flow.add_css_class("chips")
+        for name in voices:
+            chip = box(6, "chip", halign=Gtk.Align.START)
+            if name == keys.get("at"):
+                chip.add_css_class("current")
+            if name not in model.state["presets"]:
+                chip.add_css_class("wait")
+            chip.append(label(name))
+            remove = icon_button("close", f"Remove {name}", "chip-x", size=11)
+            remove.connect("clicked", lambda *_, n=name: self.win.request(
+                "voice_keys", voices=[v for v in voices if v != n]))
+            chip.append(remove)
+            flow.append(chip)
+        add = self._preset_menu("", model, lambda n: self.win.request("voice_keys", voices=voices + [n]),
+                                leave_out=voices, valign=Gtk.Align.CENTER)
+        add.set_child(Gtk.Label(label="+ Voice"))  # (a label of its own: no arrow)
+        add.remove_css_class("btn")
+        add.get_first_child().add_css_class("add")
+        add.set_tooltip_text("Add a voice to go through")
+        flow.append(add)
+        sec.append(flow)
+        row = box(spacing=10)
+        hint = label("Super+F1 next · Super+Shift+F1 back · Super+F12 off/on", "hint", wrap=True,
+                     hexpand=True)
+        row.append(hint)
+        row.append(button("Not here", on_click=lambda: self.win.request("voice_keys", plugin="")))
+        sec.append(row)
+        return sec
 
     def _effect_block(self, i: int, fx: dict) -> Gtk.Widget:
         effect = effects.get(fx["type"])
@@ -360,16 +432,108 @@ class EffectsPanel(Gtk.ScrolledWindow):
         sec.append(confirm)
         return sec
 
-    def _after_build(self, scroll: float, had_name_focus: bool) -> bool:
-        """Rebuilding must not move the view or put the cursor in the name."""
+    def _after_build(self, scroll: float, had_name_focus: bool, say_cursor: int | bool) -> bool:
+        """Rebuilding must not move the view or put the cursor in the name (nor take it from the text to say)."""
         adj = self.get_vadjustment()
         if self.confirming:
             adj.set_value(adj.get_upper())
         else:
             adj.set_value(min(scroll, adj.get_upper() - adj.get_page_size()))
-        if not had_name_focus and self.name_entry.has_focus():
+        if say_cursor is not False and self.say_entry:  # it was being typed in: go on where it was
+            self.say_entry.grab_focus_without_selecting()
+            self.say_entry.set_position(say_cursor)
+        elif not had_name_focus and self.name_entry.has_focus():
             self.win.set_focus(None)
         return False
+
+    # --------------------------------------------------------- text to speech
+
+    def _say_section(self, plugin: dict, tts: dict, text: str) -> Gtk.Widget:
+        """Typed text said into the plugin, so that it goes through its effects like a voice."""
+        sec = vbox(8)
+        sec.append(label("SAY", "sec-title"))
+        row = box(spacing=8)
+        entry = self.say_entry = Gtk.Entry(text=text, placeholder_text="Type, then Enter", hexpand=True)
+        entry.add_css_class("field")
+        entry.update_property([Gtk.AccessibleProperty.LABEL], ["Text to say"])
+        entry.connect("activate", lambda *_: self._say())
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_say_key)
+        entry.add_controller(keys)
+        row.append(entry)
+        state = plugin.get("speech", "idle")
+        self.say_button = button("Say" if state == "idle" else "Stop", "btn", on_click=self._say_or_stop)
+        row.append(self.say_button)
+        sec.append(row)
+
+        row = box(spacing=10)
+        voices = tts.get("voices", [])
+        ids = [v for v, _ in voices]
+        drop = Gtk.DropDown.new_from_strings([name for _, name in voices])
+        drop.set_hexpand(True)
+        drop.update_property([Gtk.AccessibleProperty.LABEL], ["Voice"])
+        current = plugin.get("tts_voice") or tts.get("default", "")
+        if current in ids:
+            drop.set_selected(ids.index(current))
+        drop.connect("notify::selected",
+                     lambda d, _p: self.win.request("update", plugin=self.pid, tts_voice=ids[d.get_selected()]))
+        row.append(drop)
+        row.append(label("Speed", "param-label"))
+        speed = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.5, 2.0, 0.05)
+        speed.set_draw_value(False)
+        speed.set_size_request(110, -1)
+        speed.set_value(plugin.get("tts_speed", 1.0))
+        speed.update_property([Gtk.AccessibleProperty.LABEL], ["Speed"])
+        value = label(f"{speed.get_value():.2f}×", "param-val", xalign=1)
+        value.set_width_chars(5)
+        speed.connect("value-changed", self._on_speed, value)
+        row.append(speed)
+        row.append(value)
+        sec.append(row)
+        self.say_note = label("Downloading the voice, once…", "hint", xalign=0)
+        self.say_note.set_visible(state == "downloading")
+        sec.append(self.say_note)
+        return sec
+
+    def _say(self) -> None:
+        text = self.say_entry.get_text().strip()
+        if not text:
+            return
+        self.win.request("say", plugin=self.pid, text=text)
+        if not self.said or self.said[-1] != text:
+            self.said.append(text)
+        self.said_at = None
+        self.say_entry.set_text("")
+
+    def _say_or_stop(self) -> None:
+        if self.say_button.get_label() == "Stop":
+            self.win.request("say_stop", plugin=self.pid)
+        else:
+            self._say()
+
+    def _on_say_key(self, _controller, keyval, _keycode, _state) -> bool:
+        """Up and Down: what was said before."""
+        if keyval not in (Gdk.KEY_Up, Gdk.KEY_Down) or not self.said:
+            return False
+        i = len(self.said) if self.said_at is None else self.said_at
+        i = max(0, i - 1) if keyval == Gdk.KEY_Up else i + 1
+        self.said_at = i if i < len(self.said) else None
+        self.say_entry.set_text(self.said[i] if self.said_at is not None else "")
+        self.say_entry.set_position(-1)
+        return True
+
+    def _on_speed(self, scale: Gtk.Scale, value_label: Gtk.Label) -> None:
+        speed = round(scale.get_value() * 20) / 20
+        value_label.set_label(f"{speed:.2f}×")
+        if self.speed_timer:
+            GLib.source_remove(self.speed_timer)
+
+        def send():
+            self.speed_timer = None
+            self.win.request("update", plugin=self.pid, tts_speed=speed)
+            return False
+
+        self.speed_timer = GLib.timeout_add(150, send)
 
     # ---------------------------------------------------------------- actions
 

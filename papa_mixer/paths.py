@@ -12,6 +12,7 @@ def _xdg(var: str, default: str) -> Path:
 CONFIG_DIR = _xdg("XDG_CONFIG_HOME", ".config") / "papa-mixer"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 UI_FILE = CONFIG_DIR / "ui.json"
+GRAPH_FILE = CONFIG_DIR / "graph.json"  # where the boxes of the Graph tab were put, and the view
 
 STATE_DIR = _xdg("XDG_STATE_HOME", ".local/state") / "papa-mixer"
 PLUGIN_CONF_DIR = STATE_DIR / "plugins"
@@ -23,6 +24,9 @@ VOICES_DIR = DATA_DIR / "voices"  # voice models (.pth, and their .index) to cho
 # torch, and the two base models every RVC voice needs.
 VOICE_RUNTIME = DATA_DIR / "voice-runtime"
 VOICE_ASSETS = VOICE_RUNTIME / "assets"
+# Text to speech (see tts.install): a small Python of its own with Piper, and Piper's voices.
+TTS_RUNTIME = DATA_DIR / "tts-runtime"
+TTS_VOICES = DATA_DIR / "tts-voices"
 CACHE_DIR = _xdg("XDG_CACHE_HOME", ".cache") / "papa-mixer"
 
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")

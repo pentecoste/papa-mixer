@@ -222,21 +222,56 @@ class PluginCard(Gtk.Box):
         content.set_margin_end(6)
         content.set_margin_top(4)
         content.set_margin_bottom(4)
-        def isolate():
-            pop.popdown()
-            self.win.isolate(self.pid, direction, ep)
+        key = ep_key(ep)
+        model = self.win.model
 
-        item = button("Disconnect from everything else", "menu-item", on_click=isolate)
-        item.get_child().set_xalign(0)
-        content.append(item)
-        if direction == "in":
-            text = f"Unlinks {name} from everything it plays into, except {plugin['name']}. Only now: what you connect later stays."
-        else:
-            text = f"Unlinks from {name} everything that plays into it, except {plugin['name']}. Only now: what you connect later stays."
-        hint = label(text, "hint", wrap=True)
-        hint.set_max_width_chars(34)
-        hint.set_margin_start(10)
-        content.append(hint)
+        def isolate(keys=None):
+            pop.popdown()
+            self.win.isolate(self.pid, direction, ep, keys)
+
+        def allow(keys=None):
+            pop.popdown()
+            self.win.request("allow", plugin=self.pid, direction=direction, key=key,
+                             **({"keys": keys} if keys is not None else {}))
+
+        def item(text: str, on_click, hint_text: str = "") -> None:
+            entry = button(text, "menu-item", on_click=on_click)
+            entry.get_child().set_xalign(0)
+            content.append(entry)
+            if hint_text:
+                hint = label(hint_text, "hint", wrap=True)
+                hint.set_max_width_chars(34)
+                hint.set_margin_start(10)
+                content.append(hint)
+
+        def row(far: str, icon: str, tooltip: str, on_click) -> None:
+            line = box(10)
+            line.append(label(model.label(far), hexpand=True, ellipsize=True))
+            line.append(Icon(icon, 11))
+            entry = Gtk.Button(child=line, tooltip_text=tooltip)
+            entry.add_css_class("menu-item")
+            entry.connect("clicked", lambda *_: on_click())
+            content.append(entry)
+
+        connected = model.elsewhere(key, direction)
+        now = next((e for e in plugin["inputs" if direction == "in" else "outputs"] if ep_key(e) == key), ep)
+        away = now.get("away", [])
+        if connected:
+            content.append(label("ALSO PLAYS INTO" if direction == "in" else "ALSO PLAYING INTO IT", "group"))
+            for far in connected:
+                row(far, "close", f"Disconnect from {model.label(far)}, and keep it so. What you connect by hand stays.",
+                    lambda far=far: isolate([far]))
+            if len(connected) > 1:
+                item("Disconnect from all of these", isolate, "The plugins stay. What you connect by hand stays.")
+        elif not away:
+            content.append(label(f"{name} is connected only to plugins.", "hint", wrap=True,
+                                 max_width_chars=34, margin_top=4, margin_bottom=4, margin_start=10))
+        if away:
+            content.append(label("KEPT AWAY FROM", "group"))
+            for far in away:
+                row(far, "plus", f"Let it connect to {model.label(far)} again", lambda far=far: allow([far]))
+            if len(away) > 1:
+                item("Let it connect to all again", allow)
         pop.set_child(content)
         pop.popup()
 

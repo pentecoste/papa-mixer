@@ -9,14 +9,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from papa_mixer import effects, native, voice
+from papa_mixer import effects, native, paths, tts, voice
 from papa_mixer.config import Config, Endpoint, Fx, Plugin
 from papa_mixer.engine import confgen
 from papa_mixer.engine.daemon import Engine
+from papa_mixer.engine.ipc import CommandError
 from papa_mixer.effects.base import NativeEffect
 from papa_mixer.effects.voice import VoiceConversion
 from papa_mixer.engine.routing import Topology, map_ports
 from papa_mixer.pipewire.graph import Link, Node, Port, View, parse_meta_line
+from papa_mixer.ui import graphmodel
 from papa_mixer.ui.model import Model
 
 
@@ -282,14 +284,28 @@ class IsolateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.args[0] for c in unlink.call_args_list], [902])  # not the meter, not plugins
         self.assertEqual(result["pairs"], [[31, 71]])
         self.assertEqual(result["from"], ["MixedOutput"])
-        self.assertEqual(result["plugins"], ["w"])
-        self.assertEqual(self.other.inputs, [])  # it left the other plugin (whose link the engine drops)
+        self.assertEqual(len(self.other.inputs), 1)  # the other plugin keeps it
 
     @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
     async def test_sends_to(self, unlink):
         result = await self.engine.cmd_isolate({"plugin": "v", "direction": "out", "key": "rec:Discord"})
         self.assertEqual([c.args[0] for c in unlink.call_args_list], [906])
-        self.assertEqual(result["plugins"], [])
+        self.assertEqual(result["from"], ["mic"])
+
+    @mock.patch("papa_mixer.engine.daemon.tools.link", new_callable=mock.AsyncMock, return_value=True)
+    @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
+    async def test_one_at_a_time(self, unlink, link):
+        args = {"plugin": "v", "direction": "in", "key": "app:Soundrio"}
+        result = await self.engine.cmd_isolate({**args, "keys": ["speakers"]})
+        unlink.assert_not_called()
+        self.assertEqual(result["from"], [])
+        await self.engine.cmd_isolate({**args, "keys": ["MixedOutput"]})
+        self.assertEqual([c.args[0] for c in unlink.call_args_list], [902])
+        self.plugin.inputs[0].away.append("speakers")
+        self.engine.view.links = [l for l in self.engine.view.links if l.id != 902]
+        await self.engine.cmd_allow({**args, "keys": ["MixedOutput"]})
+        link.assert_called_once_with(31, 71)
+        self.assertEqual(self.plugin.inputs[0].away, ["speakers"])
 
     @mock.patch("papa_mixer.engine.daemon.tools.link", new_callable=mock.AsyncMock, return_value=True)
     @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
@@ -299,6 +315,128 @@ class IsolateTest(unittest.IsolatedAsyncioTestCase):
         await self.engine.cmd_reconnect({"direction": "in", **result})
         link.assert_called_once_with(31, 71)
         self.assertEqual([ep.key for ep in self.other.inputs], ["app:Soundrio"])
+        self.assertEqual(self.plugin.inputs[0].away, [])
+
+    @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
+    async def test_new_streams_are_kept_away(self, unlink):
+        """Soundrio makes a stream for every sound, which the session manager links to MixedOutput."""
+        await self.engine.cmd_isolate({"plugin": "v", "direction": "in", "key": "app:Soundrio"})
+        self.assertEqual(self.plugin.inputs[0].away, ["MixedOutput"])
+        self.assertEqual(Plugin.from_dict(self.plugin.to_dict()).inputs[0].away, ["MixedOutput"])
+        unlink.reset_mock()
+        view = self.engine.view
+        view.links = [l for l in view.links if l.id not in (902, 904)] + [Link(907, 3, 31, 7, 71)]
+        self.assertTrue(await self.engine.keep_away(view))
+        unlink.assert_called_once_with(907)
+        # Linked there by hand: the user wants it there again.
+        unlink.reset_mock()
+        view.links[-1] = Link(908, 3, 31, 7, 71, lingers=True)
+        self.assertFalse(await self.engine.keep_away(view))
+        unlink.assert_not_called()
+        self.assertEqual(self.plugin.inputs[0].away, [])
+
+    @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
+    async def test_moved_there_in_pavucontrol(self, unlink):
+        await self.engine.cmd_isolate({"plugin": "v", "direction": "in", "key": "app:Soundrio"})
+        with mock.patch("papa_mixer.engine.daemon.now", return_value=100.0):
+            await self.engine.keep_away(self.engine.view)  # 902 is still in the test's view
+        unlink.reset_mock()
+        self.engine.view.targets[3] = "MixedOutput"
+        with mock.patch("papa_mixer.engine.daemon.now", return_value=105.0):
+            await self.engine.keep_away(self.engine.view)
+        unlink.assert_not_called()
+        self.assertEqual(self.plugin.inputs[0].away, [])
+
+    @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
+    async def test_sent_there_by_what_the_session_manager_remembers(self, unlink):
+        """After a reboot an app's stream comes with the target WirePlumber remembers for it."""
+        await self.engine.cmd_isolate({"plugin": "v", "direction": "in", "key": "app:Soundrio"})
+        unlink.reset_mock()
+        with mock.patch("papa_mixer.engine.daemon.now", return_value=100.0):
+            await self.engine.keep_away(self.engine.view)
+        self.engine.view.targets[3] = "MixedOutput"  # set a moment after the stream showed up
+        for t in (100.3, 105.0):
+            with mock.patch("papa_mixer.engine.daemon.now", return_value=t):
+                await self.engine.keep_away(self.engine.view)
+        self.assertEqual([c.args[0] for c in unlink.call_args_list], [902, 902, 902])
+        self.assertEqual(self.plugin.inputs[0].away, ["MixedOutput"])
+
+    @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
+    async def test_other_plugins_are_never_kept_away(self, unlink):
+        self.plugin.inputs[0].away = ["papa.w"]
+        self.assertFalse(await self.engine.keep_away(self.engine.view))
+        unlink.assert_not_called()
+
+    @mock.patch("papa_mixer.engine.daemon.tools.link", new_callable=mock.AsyncMock, return_value=True)
+    @mock.patch("papa_mixer.engine.daemon.tools.unlink", new_callable=mock.AsyncMock, return_value=True)
+    async def test_let_it_connect_again(self, _unlink, link):
+        await self.engine.cmd_isolate({"plugin": "v", "direction": "in", "key": "app:Soundrio"})
+        self.engine.view.links = [l for l in self.engine.view.links if l.id != 902]
+        await self.engine.cmd_allow({"plugin": "v", "direction": "in", "key": "app:Soundrio"})
+        link.assert_called_once_with(31, 71)
+        self.assertEqual(self.plugin.inputs[0].away, [])
+
+
+class VoiceKeysTest(unittest.IsolatedAsyncioTestCase):
+    """The voice keys: one plugin, the presets they go through, round and round."""
+
+    def setUp(self):
+        self.plugin = Plugin("v", "Voice", bypass=True)
+        self.engine = Engine(scratch_config(self.plugin))
+        self.engine.apply_plugin = mock.AsyncMock()
+        self.engine.send_controls = mock.AsyncMock()
+
+    async def test_round_and_round(self):
+        with self.assertRaises(CommandError):
+            await self.engine.cmd_voice_step({"step": 1})  # no plugin chosen
+        await self.engine.cmd_voice_keys({"plugin": "v"})
+        with self.assertRaises(CommandError):
+            await self.engine.cmd_voice_step({"step": 1})  # no voices
+        await self.engine.cmd_voice_keys({"voices": ["Robot", "Gone", "Demon", "Robot"]})
+        self.assertEqual(self.engine.config.voice_keys.voices, ["Robot", "Gone", "Demon"])
+        said = [(await self.engine.cmd_voice_step({"step": s}))["voice"] for s in (1, 1, 1, -1)]
+        self.assertEqual(said, ["Robot", "Demon", "Robot", "Demon"])  # a preset that is gone is skipped
+        self.assertEqual(self.plugin.chain, effects.BUILTIN_PRESETS["Demon"])
+        self.assertFalse(self.plugin.bypass)  # a voice comes with its effects on
+
+    async def test_kept_and_forgotten(self):
+        await self.engine.cmd_voice_keys({"plugin": "v", "voices": ["Robot"]})
+        await self.engine.cmd_voice_step({"step": 1})
+        self.engine.config.save()
+        self.assertEqual(Config.load(self.engine.config.path).voice_keys, self.engine.config.voice_keys)
+        self.engine.stop_plugin = mock.AsyncMock()
+        await self.engine.cmd_delete({"plugin": "v"})
+        self.assertEqual(self.engine.config.voice_keys.plugin, "")
+
+
+class SpeechTest(unittest.IsolatedAsyncioTestCase):
+    """Text to speech: Piper's voices, a plugin's choice of voice, what the engine asks the worker."""
+
+    def test_where_piper_keeps_a_voice(self):
+        self.assertEqual(tts.url("it_IT-riccardo-x_low", ".onnx"), f"{tts.DOWNLOADS}/it/it_IT/riccardo/x_low/"
+                                                                   "it_IT-riccardo-x_low.onnx")
+
+    def test_voices_put_in_the_folder_are_offered(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(paths, "TTS_VOICES", Path(tmp)):
+            for name in ("mine.onnx", "mine.onnx.json", "half.onnx"):  # half: no .json, not a voice yet
+                (Path(tmp) / name).write_text("")
+            ids = [v for v, _ in tts.voices()]
+            self.assertEqual(ids[:len(tts.VOICES)], list(tts.VOICES))
+            self.assertEqual(ids[len(tts.VOICES):], ["mine"])
+
+    def test_plugin_keeps_its_voice(self):
+        plugin = Plugin("v", "Voice", tts_voice="it_IT-serena-medium", tts_speed=1.25)
+        self.assertEqual(Plugin.from_dict(plugin.to_dict()), plugin)
+        self.assertEqual(Plugin.from_dict({"id": "old"}).tts_speed, 1.0)  # files from before
+
+    async def test_said_into_the_plugin(self):
+        engine = Engine(scratch_config(Plugin("v", "Voice", tts_speed=1.5)))
+        engine.speech.say = mock.AsyncMock()
+        with mock.patch.object(tts, "ready", return_value=True):
+            await engine.cmd_say({"plugin": "v", "text": "  Ciao  "})
+        engine.speech.say.assert_called_once_with("v", "papa.v", "Ciao", tts.DEFAULT, 1.5)
+        with mock.patch.object(tts, "ready", return_value=False), self.assertRaises(CommandError):
+            await engine.cmd_say({"plugin": "v", "text": "Ciao"})
 
 
 class CharacterTest(unittest.TestCase):
@@ -411,6 +549,72 @@ class VoiceModelsTest(unittest.TestCase):
         self.assertEqual(found["alto.pth"].name, "added_IVF97_Flat_nprobe_1_alto_v2.index")
         self.assertIsNone(found["bass.pth"])  # alto's index is not bass's
         self.assertEqual(found["tenor.pth"].name, "added_IVF40_Flat_nprobe_1_v2.index")  # alone in its folder
+
+
+class GraphPictureTest(unittest.TestCase):
+    """The Graph tab: a plugin is one box, its hidden nodes and the level meters do not show."""
+    state = {
+        "plugins": [{"id": "v", "name": "Voice", "bypass": False, "status": "running", "summary": "Pitch",
+                     "inputs": [{"node": "mic", "label": "Mic"}, {"app": "Spotify"}, {"app": "Discord"}],
+                     "outputs": [{"rec": "Mumble"}]}],
+        "graph": {"nodes": [
+            {"key": "speakers", "name": "speakers", "label": "Speakers", "kind": "sink"},
+            {"key": "mic", "name": "mic", "label": "Mic", "kind": "source"},
+            {"key": "rec:Mumble", "name": "Mumble", "label": "Mumble", "kind": "rec"},
+            {"key": "app:Spotify", "name": "Spotify", "label": "Spotify", "kind": "app"},
+            {"key": "papa.v", "name": "papa.v", "label": "Papa · Voice", "kind": "plugin-in"},
+            {"key": "papa.v.out", "name": "papa.v.out", "label": "Papa · Voice", "kind": "plugin-out"},
+            {"key": "lonely", "name": "lonely", "label": "HDMI", "kind": "sink"},
+        ], "edges": [
+            ("mic", "papa.v"), ("app:Spotify", "papa.v.apps.in"), ("papa.v.apps.in", "papa.v"),
+            ("papa.v", "papa.v.fx.in"), ("papa.v.fx.out", "papa.v.out"), ("papa.v.out", "papa.v.apps.out"),
+            ("papa.v.apps.out", "rec:Mumble"), ("papa.v.out", "papa-mixer.meter.v"), ("app:Spotify", "speakers"),
+        ]},
+    }
+
+    def test_plugin_is_one_box(self):
+        pic = graphmodel.picture(Model(self.state))
+        self.assertEqual(set(pic.nodes), {"plugin:v", "mic", "app:Spotify", "app:Discord", "rec:Mumble", "speakers"})
+        edges = {(e.src, e.dst): e for e in pic.edges}
+        self.assertEqual(set(edges), {("mic", "plugin:v"), ("app:Spotify", "plugin:v"), ("plugin:v", "rec:Mumble"),
+                                      ("app:Spotify", "speakers"), ("app:Discord", "plugin:v")})
+        self.assertEqual(edges[("app:Spotify", "plugin:v")].owner[:2], ("v", "in"))
+        self.assertEqual(edges[("plugin:v", "rec:Mumble")].owner[:2], ("v", "out"))
+        self.assertIsNone(edges[("app:Spotify", "speakers")].owner)  # the session manager's
+        self.assertFalse(edges[("app:Discord", "plugin:v")].live)    # chosen, not running
+        self.assertTrue(pic.nodes["app:Discord"].waiting)
+
+    def test_columns_follow_the_audio(self):
+        pic = graphmodel.picture(Model(self.state))
+        col = {k: n.col for k, n in pic.nodes.items()}
+        self.assertEqual((col["mic"], col["app:Spotify"], col["plugin:v"]), (0, 0, 1))
+        self.assertEqual((col["rec:Mumble"], col["speakers"]), (2, 2))
+
+    def test_unconnected_only_when_asked(self):
+        self.assertNotIn("lonely", graphmodel.picture(Model(self.state)).nodes)
+        self.assertIn("lonely", graphmodel.picture(Model(self.state), show_all=True).nodes)
+
+    def test_boxes_stay_where_they_were_put(self):
+        pic = graphmodel.picture(Model(self.state))
+        auto = graphmodel.auto_positions(pic, 200, 50, 100, 10, 10)
+        self.assertEqual(graphmodel.place(pic, {}, auto, 200, 50, 100, 10), auto)
+        saved = {k: (1000.0 + i * 300, 500.0) for i, k in enumerate(pic.nodes) if k != "rec:Mumble"}
+        pos = graphmodel.place(pic, saved, auto, 200, 50, 100, 10)
+        self.assertEqual({k: pos[k] for k in saved}, saved)
+        # A box no one put anywhere: right of the plugin it takes from, not on another box.
+        x, y = pos["rec:Mumble"]
+        self.assertEqual(x, saved["plugin:v"][0] + 300)
+        self.assertTrue(all(abs(x - px) >= 208 or abs(y - py) >= 59
+                            for k, (px, py) in pos.items() if k != "rec:Mumble"))
+
+    def test_loops_outside_plugins_are_laid_out(self):
+        state = {"plugins": [], "graph": {"nodes": [
+            {"key": k, "name": k, "label": k, "kind": kind}
+            for k, kind in (("sink", "sink"), ("lb.in", "stream-in"), ("lb.out", "stream-out"))],
+            "edges": [("sink", "lb.in"), ("lb.in", "lb.out"), ("lb.out", "sink")]}}
+        pic = graphmodel.picture(Model(state))
+        self.assertEqual(len(pic.nodes), 3)
+        self.assertEqual(pic.related("sink")[0], {"sink", "lb.in", "lb.out"})
 
 
 class MetadataTest(unittest.TestCase):

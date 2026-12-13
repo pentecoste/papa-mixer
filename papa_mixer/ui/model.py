@@ -60,6 +60,14 @@ class Model:
             return key[:3]
         return self.nodes.get(key, {}).get("kind", "")
 
+    def elsewhere(self, key: str, direction: str) -> list[str]:
+        """What an endpoint is connected to besides the plugins: what it plays into
+        (direction "in") or what plays into it ("out")."""
+        edges = self.state["graph"]["edges"]
+        far = [b for a, b in edges if a == key] if direction == "in" else [a for a, b in edges if b == key]
+        return sorted({k for k in far if k in self.nodes and not self.nodes[k]["kind"].startswith("plugin")},
+                      key=lambda k: self.label(k).lower())
+
     def label(self, key: str, fallback: str = "") -> str:
         if key in self.plugin_of_node:
             return self.plugin_of_node[key]["name"]

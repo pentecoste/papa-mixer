@@ -14,6 +14,7 @@ from . import theme
 from .card import PluginCard, empty_state
 from .client import EngineClient
 from .create import CreateDialog
+from .graphview import GraphView
 from .icons import Icon
 from .model import Model, ep_key
 from .panel import EffectsPanel
@@ -31,6 +32,7 @@ class MainWindow(Gtk.ApplicationWindow):
         prefs = self._load_prefs()
         self.tech = bool(prefs.get("tech", False))
         self.meters: set[str] = set(prefs.get("meters", []))
+        self.tab = prefs.get("tab", "plugins") if prefs.get("tab") in ("plugins", "graph") else "plugins"
         self.connected = False
 
         self.css = Gtk.CssProvider()
@@ -50,6 +52,20 @@ class MainWindow(Gtk.ApplicationWindow):
 
         header = box(10, "hb")
         header.append(label("Papa Mixer", "title", hexpand=True))
+        tabs = box(0, "tabs", valign=Gtk.Align.CENTER)
+        self.tab_buttons = {}
+        for name, text, tip in (("plugins", "Plugins", "The plugins (Ctrl+1)"),
+                                ("graph", "Graph", "What plays into what (Ctrl+2)")):
+            b = Gtk.ToggleButton(label=text, active=name == self.tab)
+            b.add_css_class("btn")
+            b.add_css_class("tab")
+            b.set_tooltip_text(tip)
+            if self.tab_buttons:
+                b.set_group(next(iter(self.tab_buttons.values())))
+            b.connect("toggled", lambda btn, n=name: btn.get_active() and self.show_tab(n))
+            self.tab_buttons[name] = b
+            tabs.append(b)
+        header.append(tabs)
         new = Gtk.Button()
         new_content = box(spacing=6)
         new_content.append(label("+"))
@@ -80,7 +96,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.list = vbox(12, "list")
         scroller.set_child(self.list)
         self.scroller = scroller
-        main.append(scroller)
+        self.graph = GraphView(self)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120,
+                               vexpand=True)
+        self.stack.add_named(scroller, "plugins")
+        self.stack.add_named(self.graph, "graph")
+        self.stack.set_visible_child_name(self.tab)
+        main.append(self.stack)
 
         self.scrim = Gtk.Box(hexpand=True, vexpand=True)
         self.scrim.add_css_class("scrim")
@@ -124,6 +146,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._palette = theme.DARK if dark else theme.LIGHT
         self.css.load_from_string(theme.stylesheet(self._palette))
         self.queue_draw()
+        if getattr(self, "graph", None):
+            self.graph.area.queue_draw()
 
     # ------------------------------------------------------------------ menus
 
@@ -161,7 +185,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _save_prefs(self) -> None:
         try:
-            write_atomic(paths.UI_FILE, json.dumps({"tech": self.tech, "meters": sorted(self.meters)}) + "\n")
+            write_atomic(paths.UI_FILE, json.dumps({"tech": self.tech, "meters": sorted(self.meters),
+                                                    "tab": self.tab}) + "\n")
         except OSError:
             pass
 
@@ -235,6 +260,14 @@ class MainWindow(Gtk.ApplicationWindow):
             self.list.append(empty_state())
         if self.revealer.get_reveal_child():
             self.panel.update(self.model)
+        self.graph.update(self.model)
+
+    def show_tab(self, name: str) -> None:
+        self.tab = name
+        self.stack.set_visible_child_name(name)
+        if not self.tab_buttons[name].get_active():
+            self.tab_buttons[name].set_active(True)
+        self._save_prefs()
 
     # ---------------------------------------------------------------- actions
 
@@ -284,7 +317,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self.request("connect", done, plugin=pid, direction=direction, endpoint=cand.endpoint)
 
-    def isolate(self, pid: str, direction: str, ep: dict) -> None:
+    def isolate(self, pid: str, direction: str, ep: dict, keys: list[str] | None = None) -> None:
+        """Disconnect an endpoint from everything but the plugins, or only from keys."""
         plugin = self.model.plugin(pid)
         name = self.model.label(ep_key(ep), ep.get("label", ""))
 
@@ -292,16 +326,25 @@ class MainWindow(Gtk.ApplicationWindow):
             if not ok:
                 self.toast(str(result))
                 return
-            away = result["from"] + [p["name"] for p in self.model.state["plugins"] if p["id"] in result["plugins"]]
+            away = result["from"]
             if not away:
                 self.toast(f"{name} was not connected to anything else.")
                 return
+            undo = [("Undo", lambda: self.request("reconnect", direction=direction, **result))]
+            if keys is not None:
+                self.toast(f"{name} disconnected from {', '.join(away)}, and kept so.", undo)
+                return
+            side = "inputs" if direction == "in" else "outputs"
+            plugins = [plugin["name"]] + [p["name"] for p in self.model.state["plugins"] if p["id"] != pid
+                                          and any(ep_key(e) == ep_key(ep) for e in p[side])]
+            names = ", ".join(plugins)
             text = f"{name} disconnected from {', '.join(away)}: "
-            text += (f"it now plays only into {plugin['name']}." if direction == "in"
-                     else f"only {plugin['name']} plays into it now.")
-            self.toast(text, [("Undo", lambda: self.request("reconnect", direction=direction, **result))])
+            text += (f"it now plays only into {names}." if direction == "in"
+                     else f"only {names} {'plays' if len(plugins) == 1 else 'play'} into it now.")
+            self.toast(text, undo)
 
-        self.request("isolate", done, plugin=pid, direction=direction, key=ep_key(ep))
+        self.request("isolate", done, plugin=pid, direction=direction, key=ep_key(ep),
+                     **({"keys": keys} if keys is not None else {}))
 
     def disconnect(self, pid: str, direction: str, ep: dict) -> None:
         plugin = self.model.plugin(pid)
@@ -351,6 +394,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 return True
         if keyval in (Gdk.KEY_n, Gdk.KEY_N) and state & Gdk.ModifierType.CONTROL_MASK:
             self.create.open()
+            return True
+        if keyval in (Gdk.KEY_1, Gdk.KEY_2) and state & Gdk.ModifierType.CONTROL_MASK:
+            self.show_tab("plugins" if keyval == Gdk.KEY_1 else "graph")
+            return True
+        if self.tab == "graph" and state & Gdk.ModifierType.CONTROL_MASK and self.graph.key(keyval):
             return True
         return False
 

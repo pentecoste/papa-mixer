@@ -8,7 +8,9 @@ test signals into it and records what comes out. Needs numpy.
     python3 tools/measure.py eq comp    # only some
 """
 
+import atexit
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,7 @@ from papa_mixer.pipewire import spa  # noqa: E402
 
 RATE = 48000
 TMP = Path(tempfile.mkdtemp(prefix="papa-measure-"))
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 
 
 def write_wav(path, x):
